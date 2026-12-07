@@ -57,6 +57,8 @@ void setup()
   Serial.print("IP Address: ");
   Serial.println(WiFi.localIP());
 
+  // Entity command echo is on by default (disable with setReportEntityCommands(false)).
+
   fngin.begin();
 }
 

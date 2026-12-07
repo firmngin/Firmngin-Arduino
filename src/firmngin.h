@@ -1081,6 +1081,14 @@ public:
     void stopAudioInput();
     bool isAudioInputRecording() const;
 
+    // After an entity command handler returns, publish the value it applied
+    // back to the server (`/d/{id}/ps`). That report is what clears the dashboard's
+    // pending/"Awaiting device" state — a device that only applies the command stays
+    // pending forever. Enabled by default; turn it off only for entities whose
+    // applied value differs from the command (clamping, a valve that failed),
+    // and call pushEntity() with the real value from the handler instead.
+    void setReportEntityCommands(bool enabled = true);
+
     bool pushEntity(const char *key, const char *value);
     bool pushEntity(const char *key, const String &value);
     bool pushEntity(const char *key, int value);
@@ -1261,6 +1269,7 @@ private:
     bool _mqttNoTls = (FIRMNGIN_NO_TLS != 0);
     bool _insecure = false;
     bool _securityReady = false;
+    bool _reportEntityCommands = true;
     bool _e2eeEnabled = false;
     uint8_t _e2eeKeyBytes[32] = {0};
     uint8_t _e2eeKeyLen = 0;

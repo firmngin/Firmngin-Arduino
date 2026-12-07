@@ -59,6 +59,8 @@ void setup()
   // Set timezone (GMT+7 for Indonesia)
   fngin.setTimezone(7);
   
+  // Entity command echo is on by default (disable with setReportEntityCommands(false)).
+
   // Initialize connection
   fngin.begin();
 }

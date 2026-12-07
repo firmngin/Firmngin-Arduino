@@ -15,6 +15,7 @@
 #if defined(ESP_PLATFORM)
 #include <esp_system.h>
 #include <esp_random.h>
+#include "firmngin_health_idf.h"
 #endif
 
 #if defined(ESP_PLATFORM)
@@ -1828,6 +1829,7 @@ void Firmngin::loop()
 
     _processAudio();
     _processOTA();
+    _processHealth();
     runActiveSessionHandlers();
     _cloudLogDrain();
 }
@@ -2122,6 +2124,52 @@ bool Firmngin::_cloudLogSink(const char *line, unsigned long tsMs, void *user)
 void Firmngin::_cloudLogDrain()
 {
     _cloudLogSent = cloudlog.drain();
+}
+
+// The collector takes a plain reader so the portable layer never needs the
+// public std::function seam; this is the only place the two meet.
+#if defined(ESP_PLATFORM)
+static uint8_t fngHealthStorageRead(void *context, FirmnginHealthStorage *out, uint8_t capacity)
+{
+    const FirmnginHealthStorageSource *source = static_cast<const FirmnginHealthStorageSource *>(context);
+    if (source == nullptr || !*source)
+        return 0;
+    return (*source)(out, capacity);
+}
+#endif
+
+void Firmngin::_processHealth()
+{
+    // Sending needs the server link. While it is down nothing is collected and
+    // nothing is buffered: the pass after the reconnect reports the state at that
+    // moment, never a sample from the offline window. linkUp() makes that pass
+    // report at once instead of waiting out the interval.
+    if (!_mqttIsConnected())
+        return;
+    if (!_health.poll(static_cast<uint32_t>(fng_now_ms())))
+        return;
+
+    FirmnginHealthBatch batch;
+#if defined(ESP_PLATFORM)
+    fng_health_idf_collect(batch, fngHealthStorageRead, &_healthStorage);
+#endif
+    const size_t length = fng_health_build_report(_healthBuf, sizeof(_healthBuf), batch,
+                                                  _health.config().intervalMs, getTimestampMillis());
+    // A failed send is neither retried nor queued: the next report is the next
+    // interval, and the sample this one carried no longer describes the device.
+    if (!_healthPublish(length))
+        _Debug("device health: report not sent");
+}
+
+// Publishes whatever is in _healthBuf on the health up-topic.
+bool Firmngin::_healthPublish(size_t length)
+{
+    if (length == 0 || length >= sizeof(_healthBuf) || !_mqttIsConnected())
+        return false;
+    const String topic = String("/d/") + _deviceId + "/" + FNG_HEALTH_TOPIC_SUFFIX;
+    // queueable=false: a health message describes the moment it was taken, so the
+    // offline queue (which replays after a reconnect) must never hold one.
+    return _publishPayload(topic.c_str(), _healthBuf, false, false);
 }
 
 void Firmngin::setDebug(bool debug)
@@ -2572,6 +2620,15 @@ void Firmngin::mqttCallback(char *path, uint8_t *payload, unsigned int length)
         {
             _entityCallback(cmd);
         }
+
+        // Command echo (disable with setReportEntityCommands(false)): the handlers
+        // have run, so the value they applied is the entity's state. Reporting it
+        // is the only thing that clears the dashboard's pending state; silence
+        // keeps it "Awaiting device".
+        if (_reportEntityCommands)
+        {
+            pushEntity(entityKey.c_str(), payloadStr);
+        }
     }
 }
 
@@ -2606,17 +2663,22 @@ bool Firmngin::_gatewayPublish(const char *suffix, const String &payload)
 
 bool Firmngin::publishPayload(const char *path, const char *payload, bool retained)
 {
+    return _publishPayload(path, payload, retained, true);
+}
+
+bool Firmngin::_publishPayload(const char *path, const char *payload, bool retained, bool queueable)
+{
     if (!_e2eeEnabled || _e2eeKeyLen == 0)
     {
         // E2EE disabled — send plaintext directly
         if (!_mqttIsConnected())
         {
-            if (_queueEnabled)
+            if (queueable && _queueEnabled)
                 return _enqueueToQueue(path, (const uint8_t *)payload, strlen(payload), retained);
             return false;
         }
         bool published = _mqttPublish(path, reinterpret_cast<const uint8_t *>(payload), strlen(payload), retained);
-        if (!published && _queueEnabled)
+        if (!published && queueable && _queueEnabled)
             return _enqueueToQueue(path, (const uint8_t *)payload, strlen(payload), retained);
         return published;
     }
@@ -2632,17 +2694,39 @@ bool Firmngin::publishPayload(const char *path, const char *payload, bool retain
 
     if (!_mqttIsConnected())
     {
-        if (_queueEnabled)
+        if (queueable && _queueEnabled)
             return _enqueueToQueue(path, encrypted, encryptedLen, retained);
         return false;
     }
 
     bool published = _mqttPublish(path, encrypted, encryptedLen, retained);
-    if (!published && _queueEnabled)
+    if (!published && queueable && _queueEnabled)
     {
         return _enqueueToQueue(path, encrypted, encryptedLen, retained);
     }
     return published;
+}
+
+void Firmngin::setReportEntityCommands(bool enabled)
+{
+    _reportEntityCommands = enabled;
+}
+
+bool Firmngin::setHealthTelemetry(bool enabled, uint32_t intervalMs)
+{
+    if (!_health.configure(enabled, intervalMs))
+    {
+        _Debug("device health: interval out of range, setting unchanged");
+        return false;
+    }
+    _Debug(String("device health: ") + (enabled ? "on" : "off") +
+           ", every " + String(static_cast<unsigned long>(_health.config().intervalMs)) + " ms");
+    return true;
+}
+
+void Firmngin::setHealthStorageSource(FirmnginHealthStorageSource source)
+{
+    _healthStorage = std::move(source);
 }
 
 bool Firmngin::pushEntity(const char *key, const char *value)

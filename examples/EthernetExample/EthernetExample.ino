@@ -62,6 +62,8 @@ void setup()
     Serial.println(ETH.localIP());
 
     fngin.setDebug(true);
+    // Entity command echo is on by default (disable with setReportEntityCommands(false)).
+
     fngin.begin();
 }
 
