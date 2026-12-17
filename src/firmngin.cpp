@@ -36,8 +36,8 @@ const char *NTP_SERVER = "pool.ntp.org";
 int GMT_OFFSET_SEC = 7 * 3600;
 int DAYLIGHT_OFFSET_SEC = 0;
 
-const char *MQTT_SERVER_ADDR = FIRMNGIN_BROKER_ADDR;
-const int MQTT_SERVER_PORT = FIRMNGIN_BROKER_PORT;
+const char *MQTT_SERVER_ADDR = FIRMNGIN_SERVER_ADDR;
+const int MQTT_SERVER_PORT = FIRMNGIN_SERVER_PORT;
 
 static bool parseFingerprintHex(const String &hexValue, uint8_t out[20])
 {
