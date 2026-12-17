@@ -2646,7 +2646,10 @@ bool Firmngin::_gatewayPublish(const char *suffix, const String &payload)
         char observed[32];
         strftime(observed, sizeof(observed), "%Y-%m-%dT%H:%M:%SZ", &stamp);
         char request[192];
-        snprintf(request, sizeof(request), "{\"v\":1,\"message_id\":\"%08lx-%08lx-%08lx\",\"observed_at\":\"%s\"}", static_cast<unsigned long>(esp_random()), static_cast<unsigned long>(esp_random()), static_cast<unsigned long>(++_gatewaySequence), observed);
+        char id[32];
+        snprintf(id, sizeof(id), "%08lx-%08lx-%08lx", static_cast<unsigned long>(esp_random()), static_cast<unsigned long>(esp_random()), static_cast<unsigned long>(++_gatewaySequence));
+        _gatewayRouteRequest = id;
+        snprintf(request, sizeof(request), "{\"v\":1,\"message_id\":\"%s\",\"observed_at\":\"%s\"}", id, observed);
         wire = request;
     }
     if (wire.length() + 28 > FIRMNGIN_E2EE_BUFFER_SIZE) return false;
@@ -2654,8 +2657,8 @@ bool Firmngin::_gatewayPublish(const char *suffix, const String &payload)
     uint8_t encrypted[FIRMNGIN_E2EE_BUFFER_SIZE];
     size_t length = 0;
     if (!encryptE2EE(reinterpret_cast<const uint8_t *>(wire.c_str()), wire.length(), _e2eeKeyBytes, _e2eeKeyLen, encrypted, &length)) return false;
-    // QoS 0, non-retained, direct send: bypass persistent queue and MQTT outbox.
-    return esp_mqtt_client_publish(_mqtt, path.c_str(), reinterpret_cast<const char *>(encrypted), static_cast<int>(length), 0, 0) >= 0;
+    // ESP-MQTT may retry the same envelope. Preserve its message ID.
+    return esp_mqtt_client_publish(_mqtt, path.c_str(), reinterpret_cast<const char *>(encrypted), static_cast<int>(length), fng_gateway::qos, fng_gateway::retain) >= 0;
 #else
     (void)suffix; (void)payload; return false;
 #endif

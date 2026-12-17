@@ -12,14 +12,15 @@ void Firmngin::enableGateway(bool enabled)
     _gatewayEnabled = enabled;
     _gatewaySynced = false;
     _gatewaySession = "";
+    _gatewayRouteRequest = "";
     _gatewayRoutes.clear();
     _gatewayOnline.clear();
     _gatewayPending.clear();
 #if defined(ESP_PLATFORM)
     if (enabled && _mqttIsConnected()) {
         String prefix = String("/d/") + _deviceId + "/gw/";
-        esp_mqtt_client_subscribe(_mqtt, (prefix + "routes").c_str(), 0);
-        esp_mqtt_client_subscribe(_mqtt, (prefix + "command").c_str(), 0);
+        esp_mqtt_client_subscribe(_mqtt, (prefix + "routes").c_str(), fng_gateway::qos);
+        esp_mqtt_client_subscribe(_mqtt, (prefix + "command").c_str(), fng_gateway::qos);
         syncGatewayRoutes();
     }
 #endif
@@ -42,6 +43,7 @@ void Firmngin::_gatewayConnected()
     if (!_gatewayEnabled) return;
     _gatewaySynced = false;
     _gatewaySession = "";
+    _gatewayRouteRequest = "";
     _gatewayRoutes.clear();
     _gatewayOnline.clear();
     _gatewayPending.clear();
@@ -186,6 +188,8 @@ bool Firmngin::_gatewayHandle(const String &topic, const String &payload)
     if (topic == prefix + "routes") {
         String session = text(root.p, "gateway_session");
         if (session.length() == 0 || session.length() > 100) return true;
+        const String reply = text(root.p, "request_id");
+        if (!fng_gateway::acceptRoutes(_gatewaySession.c_str(), _gatewayRouteRequest.c_str(), session.c_str(), reply.c_str())) return true;
         const bool sameSession = session == _gatewaySession;
         cJSON *routes = cJSON_GetObjectItemCaseSensitive(root.p, "routes");
         if (!cJSON_IsArray(routes) || cJSON_GetArraySize(routes) > 512) return true;
@@ -215,6 +219,7 @@ bool Firmngin::_gatewayHandle(const String &topic, const String &payload)
                 online[entry.first] = _gatewayOnline[entry.first];
         }
         _gatewayRoutes = std::move(next);
+        _gatewayRouteRequest = "";
         _gatewaySession = session;
         _gatewayOnline = std::move(online);
         _gatewaySynced = true;
@@ -226,7 +231,7 @@ bool Firmngin::_gatewayHandle(const String &topic, const String &payload)
         }
         return true;
     }
-    if (topic != prefix + "command" || !_gatewaySynced || text(root.p, "gateway_session") != _gatewaySession) return true;
+    if (topic != prefix + "command" || !_gatewaySynced) return true;
     GatewayChildCommand command;
     command.commandId = text(root.p, "command_id");
     command.localDeviceId = text(root.p, "local_device_id");
@@ -243,7 +248,7 @@ bool Firmngin::_gatewayHandle(const String &topic, const String &payload)
     cJSON *value = cJSON_GetObjectItemCaseSensitive(body, "v");
     auto route = _gatewayRoutes.find(command.localDeviceId);
     if (command.commandId.length() == 0 || command.commandId.length() > 128 || command.key.length() == 0 || !value || route == _gatewayRoutes.end() || route->second.routeVersion != command.routeVersion || !_gatewayOnline[command.localDeviceId]) return true;
-    if (_gatewaySeen.count(command.commandId)) return true;
+    if (!fng_gateway::acceptCommand(_gatewaySession.c_str(), text(root.p, "gateway_session").c_str(), _gatewaySeen.count(command.commandId) != 0)) return true;
     time_t now = time(nullptr);
     if (now < 1700000000 || command.expiresAt == 0) return true;
     if (now >= command.expiresAt) { _gatewayAck(command, "expired"); return true; }

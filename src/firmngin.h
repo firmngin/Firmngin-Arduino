@@ -4,6 +4,7 @@
 #include "fng_compat.h"
 #include "firmngin_identity.h"
 #include "firmngin_gateway.h"
+#include "gateway_delivery.h"
 #include "firmngin_cloudlog.h"
 #include <atomic>
 #if __has_include("firmngin_version.h")
@@ -1160,6 +1161,7 @@ private:
     std::atomic<bool> _gatewayEnabled{false};
     std::atomic<bool> _gatewaySynced{false};
     String _gatewaySession;
+    String _gatewayRouteRequest;
     unsigned long _gatewayLastRequestMs = 0;
     uint32_t _gatewaySequence = 0;
     std::map<String, GatewayRoute> _gatewayRoutes;
@@ -1219,8 +1221,8 @@ private:
 
 #if defined(ESP_PLATFORM)
     esp_mqtt_client_handle_t _mqtt = nullptr;
-    volatile bool _mqttUp = false;
-    volatile bool _mqttHelloPending = false;
+    std::atomic<bool> _mqttUp{false};
+    std::atomic<bool> _mqttHelloPending{false};
     String _mqttWillTopic;
     QueueHandle_t _mqttInbox = nullptr;
     SemaphoreHandle_t _mqttLock = nullptr;

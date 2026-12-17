@@ -228,9 +228,9 @@ void Firmngin::_subscribePlatform()
     esp_mqtt_client_subscribe(_mqtt, topic, 1);
     if (_gatewayEnabled) {
         snprintf(topic, sizeof(topic), "/d/%s/gw/routes", _deviceId);
-        esp_mqtt_client_subscribe(_mqtt, topic, 0);
+        esp_mqtt_client_subscribe(_mqtt, topic, fng_gateway::qos);
         snprintf(topic, sizeof(topic), "/d/%s/gw/command", _deviceId);
-        esp_mqtt_client_subscribe(_mqtt, topic, 0);
+        esp_mqtt_client_subscribe(_mqtt, topic, fng_gateway::qos);
     }
     const char *online = "1";
     // retain = 0 on purpose: a retained LWT is replayed to every new subscriber,
@@ -280,10 +280,10 @@ void Firmngin::_onMqttEvent(esp_mqtt_event_handle_t event)
         }
         else
         {
-            _mqttUp = true;
             _msgPlatformReconnects = _msgPlatformReconnects + 1;
             _msgReconnectBackoff = _msgReconnectBackoffMin;
             _subscribePlatform();
+            _mqttUp = true;
         }
         return;
     }
