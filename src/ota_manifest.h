@@ -22,6 +22,7 @@
 #define FNG_OTA_ERR_MANIFEST_SIGNATURE_INVALID "OTA_MANIFEST_SIGNATURE_INVALID: Manifest signature is invalid"
 #define FNG_OTA_ERR_MANIFEST_TARGET_MISMATCH "OTA_MANIFEST_TARGET_MISMATCH: Manifest target does not match this device"
 #define FNG_OTA_ERR_SECURITY_VERSION_ROLLBACK "OTA_SECURITY_VERSION_ROLLBACK: Manifest security version is lower than installed"
+#define FNG_OTA_ERR_MANIFEST_ID_MISMATCH "OTA_MANIFEST_ID_MISMATCH: Manifest firmware id does not match the requested firmware"
 
 // Bounded multi-key trust store. The default publisher key
 // (setOTAFirmwarePublicKey / FIRMNGIN_OTA_KEY_ID) always occupies one slot, so
@@ -295,15 +296,34 @@ inline const char *fng_ota_verify_manifest_v2(const FirmnginOtaManifestV2 &parse
                                               const String &board, const String &model,
                                               uint32_t storedSecurityVersion,
                                               FngOtaManifestSignatureVerifier verifySignature,
-                                              FirmnginOtaManifest &out)
+                                              FirmnginOtaManifest &out,
+                                              const char *requiredFirmwareId = nullptr,
+                                              bool allowBoardAlias = false,
+                                              bool *boardAlias = nullptr)
 {
     out = FirmnginOtaManifest();
+    if (boardAlias != nullptr)
+        *boardAlias = false;
     const FirmnginOtaManifest &manifest = parsed.manifest;
     const char *keyPem = fng_ota_find_trusted_key(trustedKeys, trustedKeyCount, manifest.keyId.c_str());
     if (keyPem == nullptr)
         return FNG_OTA_ERR_MANIFEST_KEY_UNKNOWN;
-    if (manifest.board != board || manifest.model != model)
+    if (requiredFirmwareId != nullptr && strcmp(manifest.id.c_str(), requiredFirmwareId) != 0)
+        return FNG_OTA_ERR_MANIFEST_ID_MISMATCH;
+    if (allowBoardAlias)
+    {
+        // Dashboard-registered board ("arduino") can differ from the sketch's
+        // reported board ("ESP32"); the server already validates both. A model
+        // mismatch on a non-empty device model still refuses.
+        if (model.length() > 0 && manifest.model != model)
+            return FNG_OTA_ERR_MANIFEST_TARGET_MISMATCH;
+        if (manifest.board != board && boardAlias != nullptr)
+            *boardAlias = true;
+    }
+    else if (manifest.board != board || manifest.model != model)
+    {
         return FNG_OTA_ERR_MANIFEST_TARGET_MISMATCH;
+    }
     if (manifest.securityVersion < storedSecurityVersion)
         return FNG_OTA_ERR_SECURITY_VERSION_ROLLBACK;
     if (verifySignature == nullptr || parsed.canonical.length() == 0 ||
@@ -314,9 +334,9 @@ inline const char *fng_ota_verify_manifest_v2(const FirmnginOtaManifestV2 &parse
     return nullptr;
 }
 
-inline bool fng_ota_manifest_path(const String &board, const String &model,
-                                       const String &version, uint32_t securityVersion,
-                                       String &path)
+inline bool fng_ota_manifest_query(const String &board, const String &model,
+                                   const String &version, uint32_t securityVersion,
+                                   const char *firmwareId, String &path)
 {
     char query[512] = {};
     char digits[16] = {};
@@ -326,10 +346,30 @@ inline bool fng_ota_manifest_path(const String &board, const String &model,
         (model.length() && !appendOTAQueryParameter(query, sizeof(query), length, "target_model", model)) ||
         !appendOTAQueryParameter(query, sizeof(query), length, "current_version", version) ||
         !appendOTAQueryParameter(query, sizeof(query), length, "contract", String("2")) ||
-        !appendOTAQueryParameter(query, sizeof(query), length, "security_version", String(digits)))
+        !appendOTAQueryParameter(query, sizeof(query), length, "security_version", String(digits)) ||
+        (firmwareId != nullptr && firmwareId[0] != '\0' &&
+         !appendOTAQueryParameter(query, sizeof(query), length, "firmware_id", String(firmwareId))))
         return false;
     path = String("/manifest?") + query;
     return true;
+}
+
+inline bool fng_ota_manifest_path(const String &board, const String &model,
+                                       const String &version, uint32_t securityVersion,
+                                       String &path)
+{
+    return fng_ota_manifest_query(board, model, version, securityVersion, nullptr, path);
+}
+
+// Explicit install path (dashboard trigger / checkOTA + performOTA): asks the
+// server for the signed manifest of exactly this artifact.
+inline bool fng_ota_trigger_manifest_path(const String &board, const String &model,
+                                          const String &version, uint32_t securityVersion,
+                                          const String &firmwareId, String &path)
+{
+    if (firmwareId.length() == 0)
+        return false;
+    return fng_ota_manifest_query(board, model, version, securityVersion, firmwareId.c_str(), path);
 }
 
 // True once no OTA byte arrived for longer than the stall budget. Unsigned

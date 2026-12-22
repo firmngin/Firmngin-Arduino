@@ -118,6 +118,8 @@ static esp_mqtt_client_handle_t startMqtt(const MqttStartOpts &opt, void *arg)
 
 bool Firmngin::_networkReady() const
 {
+    if (_linkForced)
+        return _linkForcedState;
 #if defined(ARDUINO)
     if (WiFi.status() == WL_CONNECTED)
         return true;
@@ -685,7 +687,7 @@ void Firmngin::resetMessageStats()
 
 bool Firmngin::_networkReady() const
 {
-    return false;
+    return _linkForced && _linkForcedState;
 }
 
 bool Firmngin::_mqttIsConnected() const { return false; }

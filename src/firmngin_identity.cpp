@@ -65,11 +65,12 @@ namespace
 
 
 
-    bool mountFS()
+    bool mountFS(bool allowFormat = false)
     {
 #if defined(ESP_PLATFORM)
-        return fng_fs_mount();
+        return fng_fs_mount(allowFormat);
 #else
+        (void)allowFormat;
         return false;
 #endif
     }
@@ -353,7 +354,7 @@ namespace FirmnginIdentity
 #else
         if (!validateIdentityRecord(record))
             return false;
-        if (!mountFS())
+        if (!mountFS(true))
             return false;
         recoverInterruptedCommit();
         removePathSet(STAGED_PATHS);
@@ -443,7 +444,7 @@ namespace FirmnginIdentity
                 String metaLine = fng_substring(line, static_cast<int>(String("FNGIN_META ").length()));
                 if (fng_startsWith(metaLine, "device_id="))
                 {
-                    if (!mountFS())
+                    if (!mountFS(true))
                     {
                         Serial.println("FNGIN:provision_failed storage");
                         continue;
@@ -476,7 +477,7 @@ namespace FirmnginIdentity
             if (line == "FNGIN_CERT_END")
             {
                 gPendingCertBody = fng_replace_all(gPendingCertBody, "\\n", "\n");
-                if (!mountFS())
+                if (!mountFS(true))
                 {
                     Serial.println("FNGIN:provision_failed storage");
                     continue;
@@ -528,7 +529,7 @@ namespace FirmnginIdentity
                     Serial.println("FNGIN:provision_failed endpoint");
                     continue;
                 }
-                if (!mountFS())
+                if (!mountFS(true))
                 {
                     Serial.println("FNGIN:provision_failed storage");
                     continue;

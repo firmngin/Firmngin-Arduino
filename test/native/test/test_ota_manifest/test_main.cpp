@@ -713,6 +713,89 @@ void test_manifest_v2_partial_shape_rejected_and_v1_still_parses()
     TEST_ASSERT_TRUE(fng_parse_ota_manifest(legacy, manifest) == FirmnginOtaManifestResult::Available);
 }
 
+void test_trigger_manifest_query_includes_firmware_id()
+{
+    String path;
+    const String firmwareId = "3f2b1e0c-1111-4222-8333-444455556666";
+    TEST_ASSERT_TRUE(fng_ota_trigger_manifest_path("ESP32", "a b", "1.4.0", 7, firmwareId, path));
+    TEST_ASSERT_EQUAL_STRING(
+        "/manifest?target_board=ESP32&target_model=a%20b&current_version=1.4.0&contract=2&security_version=7&firmware_id=3f2b1e0c-1111-4222-8333-444455556666",
+        path.c_str());
+    TEST_ASSERT_FALSE(fng_ota_trigger_manifest_path("ESP32", "m", "1.4.0", 7, "", path));
+}
+
+void test_manifest_v2_required_id_mismatch_rejected()
+{
+    FirmnginOtaManifestV2 parsed;
+    TEST_ASSERT_TRUE(fng_parse_ota_manifest_v2(testV2Body(String(OTA_V2_CANONICAL), OTA_V2_SIGNATURE_B64),
+                                               parsed) == FirmnginOtaManifestV2Parse::Parsed);
+    OtaTrustedKey key = testFixtureKey();
+    FirmnginOtaManifest manifest;
+    const char *error = fng_ota_verify_manifest_v2(
+        parsed, &key, 1, "ESP32-DEVKIT-V1", "FNG-01", 0,
+        testOtaSignatureVerifier, manifest,
+        "2f6a3c1e-8b4d-4e2a-9c10-7a55d1e0f2b3", true, nullptr);
+    TEST_ASSERT_NOT_NULL(error);
+    TEST_ASSERT_EQUAL_STRING(FNG_OTA_ERR_MANIFEST_ID_MISMATCH, error);
+    TEST_ASSERT_EQUAL_UINT32(0, manifest.id.length());
+}
+
+void test_manifest_v2_trigger_reinstall_equal_security_version()
+{
+    FirmnginOtaManifestV2 parsed;
+    TEST_ASSERT_TRUE(fng_parse_ota_manifest_v2(testV2Body(String(OTA_V2_CANONICAL), OTA_V2_SIGNATURE_B64),
+                                               parsed) == FirmnginOtaManifestV2Parse::Parsed);
+    OtaTrustedKey key = testFixtureKey();
+    FirmnginOtaManifest manifest;
+    bool alias = false;
+    // Explicit trigger may reinstall an older version with an equal security
+    // version; nothing in the manifest check treats it as "up to date".
+    const char *error = fng_ota_verify_manifest_v2(
+        parsed, &key, 1, "ESP32", "FNG-01", 3,
+        testOtaSignatureVerifier, manifest,
+        "3f2b1e0c-1111-4222-8333-444455556666", true, &alias);
+    TEST_ASSERT_NULL(error);
+    TEST_ASSERT_EQUAL_STRING("1.4.2", manifest.version.c_str());
+    TEST_ASSERT_TRUE(alias);
+    TEST_ASSERT_EQUAL_UINT32(3, manifest.securityVersion);
+}
+
+void test_manifest_v2_trigger_board_alias_allowed_model_mismatch_refused()
+{
+    FirmnginOtaManifestV2 parsed;
+    TEST_ASSERT_TRUE(fng_parse_ota_manifest_v2(testV2Body(String(OTA_V2_CANONICAL), OTA_V2_SIGNATURE_B64),
+                                               parsed) == FirmnginOtaManifestV2Parse::Parsed);
+    OtaTrustedKey key = testFixtureKey();
+    FirmnginOtaManifest manifest;
+    bool alias = false;
+    // "arduino" vs manifest board "ESP32-DEVKIT-V1": alias logged, not refused.
+    const char *error = fng_ota_verify_manifest_v2(
+        parsed, &key, 1, "arduino", "FNG-01", 0,
+        testOtaSignatureVerifier, manifest,
+        "3f2b1e0c-1111-4222-8333-444455556666", true, &alias);
+    TEST_ASSERT_NULL(error);
+    TEST_ASSERT_TRUE(alias);
+    // Non-empty device model differing from manifest model is refused.
+    alias = false;
+    error = fng_ota_verify_manifest_v2(
+        parsed, &key, 1, "arduino", "OTHER-MODEL", 0,
+        testOtaSignatureVerifier, manifest,
+        "3f2b1e0c-1111-4222-8333-444455556666", true, &alias);
+    TEST_ASSERT_NOT_NULL(error);
+    TEST_ASSERT_EQUAL_STRING(FNG_OTA_ERR_MANIFEST_TARGET_MISMATCH, error);
+    // Empty device model does not refuse the manifest model.
+    error = fng_ota_verify_manifest_v2(
+        parsed, &key, 1, "arduino", "", 0,
+        testOtaSignatureVerifier, manifest,
+        "3f2b1e0c-1111-4222-8333-444455556666", true, &alias);
+    TEST_ASSERT_NULL(error);
+    // Pull path (no trigger) still enforces exact board+model.
+    error = fng_ota_verify_manifest_v2(parsed, &key, 1, "arduino", "FNG-01", 0,
+                                       testOtaSignatureVerifier, manifest);
+    TEST_ASSERT_NOT_NULL(error);
+    TEST_ASSERT_EQUAL_STRING(FNG_OTA_ERR_MANIFEST_TARGET_MISMATCH, error);
+}
+
 int main()
 {
     UNITY_BEGIN();
@@ -748,5 +831,9 @@ int main()
     RUN_TEST(test_manifest_v2_lower_security_version_rejected);
     RUN_TEST(test_manifest_v2_target_mismatch_rejected);
     RUN_TEST(test_manifest_v2_partial_shape_rejected_and_v1_still_parses);
+    RUN_TEST(test_trigger_manifest_query_includes_firmware_id);
+    RUN_TEST(test_manifest_v2_required_id_mismatch_rejected);
+    RUN_TEST(test_manifest_v2_trigger_reinstall_equal_security_version);
+    RUN_TEST(test_manifest_v2_trigger_board_alias_allowed_model_mismatch_refused);
     return UNITY_END();
 }

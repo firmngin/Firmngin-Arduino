@@ -183,12 +183,16 @@ inline bool parseMeta(const String &meta, FirmnginIdentityRecord &out)
     return !invalidServiceEndpoint;
 }
 
-inline bool validateIdentityRecord(const FirmnginIdentityRecord &record, bool requireDecryptor = true)
+inline bool validateIdentityRecord(const FirmnginIdentityRecord &record, bool requireDecryptor = false)
 {
     if (record.deviceId.length() == 0 || record.deviceKey.length() == 0)
         return false;
-    if ((requireDecryptor || record.decryptor.length() > 0) &&
+    // decryptor is optional now (backend no longer issues it); a present value
+    // must still be a 16- or 32-byte hex key.
+    if (record.decryptor.length() > 0 &&
         !isHexValue(record.decryptor, 32) && !isHexValue(record.decryptor, 64))
+        return false;
+    if (requireDecryptor && record.decryptor.length() == 0)
         return false;
     if (record.tlsMode != "ca" && record.tlsMode != "fingerprint")
         return false;

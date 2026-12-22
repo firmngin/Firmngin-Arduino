@@ -386,14 +386,16 @@ void Firmngin::_processOTA()
         const uint32_t previousPendingPartition = _otaPendingPartition;
         const String previousBootFirmwareID = _otaBootFirmwareID;
         const uint32_t previousSecurityVersion = _otaSecurityVersion;
+        const uint32_t previousNextSecurityVersion = _otaNextSecurityVersion;
+        const bool previousConfirmMarked = _otaConfirmMarked;
         _otaPendingPartition = candidatePartition->address;
         _otaBootFirmwareID = _otaFirmwareID;
         _otaRollbackPending = true;
         _otaRollbackBootCount = 0;
-        // v2 manifest acceptance raises the monotonic counter in the same
-        // durable step as the rollback intent, before boot selection.
-        if (event.securityVersion > _otaSecurityVersion)
-            _otaSecurityVersion = event.securityVersion;
+        // Stage the candidate security version with the rollback intent; the
+        // durable sec_ver is raised only after mark_app_valid succeeds.
+        _otaNextSecurityVersion = event.securityVersion;
+        _otaConfirmMarked = false;
         // The worker never selects boot. Persist the rollback intent first.
         if (!_persistOtaRollbackState())
         {
@@ -402,6 +404,8 @@ void Firmngin::_processOTA()
             _otaPendingPartition = previousPendingPartition;
             _otaBootFirmwareID = previousBootFirmwareID;
             _otaSecurityVersion = previousSecurityVersion;
+            _otaNextSecurityVersion = previousNextSecurityVersion;
+            _otaConfirmMarked = previousConfirmMarked;
             _otaCleanup();
             publishOTAStatus("failed", "Rollback state could not be saved", nullptr, -1,
                              FNG_OTA_CODE_FLASH_WRITE);
@@ -415,6 +419,8 @@ void Firmngin::_processOTA()
             _otaPendingPartition = previousPendingPartition;
             _otaBootFirmwareID = previousBootFirmwareID;
             _otaSecurityVersion = previousSecurityVersion;
+            _otaNextSecurityVersion = previousNextSecurityVersion;
+            _otaConfirmMarked = previousConfirmMarked;
             if (!_persistOtaRollbackState())
                 _Debug("OTA rollback: failed to restore state after boot partition error");
             _otaCleanup();

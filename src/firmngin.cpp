@@ -23,6 +23,154 @@
 
 #if defined(ESP_PLATFORM)
 #include <esp_ota_ops.h>
+#include <esp_timer.h>
+#include <sdkconfig.h>
+#include <freertos/task.h>
+
+namespace
+{
+SemaphoreHandle_t g_fngOtaConfirmLock = nullptr;
+SemaphoreHandle_t g_fngOtaDeadlineSignal = nullptr;
+esp_timer_handle_t g_fngOtaDeadlineTimer = nullptr;
+std::atomic<bool> g_fngOtaDeadlineStarted{false};
+std::atomic<bool> g_fngOtaDeadlineBlocked{false};
+
+SemaphoreHandle_t fngOtaConfirmLock()
+{
+    if (g_fngOtaConfirmLock == nullptr)
+        g_fngOtaConfirmLock = xSemaphoreCreateMutex();
+    return g_fngOtaConfirmLock;
+}
+
+void fngOtaReadRunningImageState(bool &pendingVerify, bool &confirmed)
+{
+    pendingVerify = false;
+    confirmed = false;
+    const esp_partition_t *running = esp_ota_get_running_partition();
+    esp_ota_img_states_t state = ESP_OTA_IMG_UNDEFINED;
+    if (running != nullptr && esp_ota_get_state_partition(running, &state) == ESP_OK)
+    {
+        pendingVerify = state == ESP_OTA_IMG_PENDING_VERIFY;
+        confirmed = state == ESP_OTA_IMG_VALID;
+    }
+}
+
+// Serialised with the confirmation path via fngOtaConfirmLock(). Never
+// invalidates a running image that is not PENDING_VERIFY.
+bool fngOtaHandleDeadlineRollback()
+{
+    const esp_partition_t *running = esp_ota_get_running_partition();
+    esp_ota_img_states_t state = ESP_OTA_IMG_UNDEFINED;
+    if (running == nullptr ||
+        esp_ota_get_state_partition(running, &state) != ESP_OK ||
+        state != ESP_OTA_IMG_PENDING_VERIFY)
+        return false;
+    SemaphoreHandle_t lock = fngOtaConfirmLock();
+    if (lock != nullptr)
+        xSemaphoreTake(lock, portMAX_DELAY);
+    if (esp_ota_get_state_partition(running, &state) == ESP_OK &&
+        state == ESP_OTA_IMG_PENDING_VERIFY)
+    {
+        if (!esp_ota_check_rollback_is_possible())
+            g_fngOtaDeadlineBlocked.store(true);
+        else if (esp_ota_mark_app_invalid_rollback_and_reboot() != ESP_OK)
+            g_fngOtaDeadlineBlocked.store(true);
+    }
+    if (lock != nullptr)
+        xSemaphoreGive(lock);
+    return true;
+}
+
+void fngOtaDeadlineWorker(void *)
+{
+    if (g_fngOtaDeadlineSignal != nullptr)
+        xSemaphoreTake(g_fngOtaDeadlineSignal, portMAX_DELAY);
+    fngOtaHandleDeadlineRollback();
+    if (g_fngOtaDeadlineBlocked.load())
+        Console.println("OTA rollback: boot confirmation timed out; rollback is not possible");
+    if (g_fngOtaDeadlineTimer != nullptr)
+    {
+        esp_timer_delete(g_fngOtaDeadlineTimer);
+        g_fngOtaDeadlineTimer = nullptr;
+    }
+    if (g_fngOtaDeadlineSignal != nullptr)
+    {
+        vSemaphoreDelete(g_fngOtaDeadlineSignal);
+        g_fngOtaDeadlineSignal = nullptr;
+    }
+    vTaskDelete(nullptr);
+}
+
+void fngOtaDeadlineTimerCallback(void *)
+{
+    if (g_fngOtaDeadlineSignal != nullptr)
+        xSemaphoreGive(g_fngOtaDeadlineSignal);
+}
+
+void fngOtaArmDeadlineWatchdog()
+{
+    if (g_fngOtaDeadlineStarted.exchange(true))
+        return;
+    bool pendingVerify = false, confirmed = false;
+    fngOtaReadRunningImageState(pendingVerify, confirmed);
+    (void)confirmed;
+    if (!pendingVerify)
+    {
+        g_fngOtaDeadlineStarted.store(false);
+        return;
+    }
+    fngOtaConfirmLock();
+    g_fngOtaDeadlineSignal = xSemaphoreCreateBinary();
+    if (g_fngOtaDeadlineSignal == nullptr)
+    {
+        g_fngOtaDeadlineStarted.store(false);
+        return;
+    }
+    esp_timer_create_args_t args = {};
+    args.callback = &fngOtaDeadlineTimerCallback;
+    args.name = "fng_ota_rb";
+    if (esp_timer_create(&args, &g_fngOtaDeadlineTimer) != ESP_OK)
+    {
+        vSemaphoreDelete(g_fngOtaDeadlineSignal);
+        g_fngOtaDeadlineSignal = nullptr;
+        g_fngOtaDeadlineStarted.store(false);
+        return;
+    }
+    int64_t timeoutUs = static_cast<int64_t>(FIRMNGIN_OTA_CONFIRM_TIMEOUT_MS) * 1000LL;
+    int64_t delayUs = timeoutUs - esp_timer_get_time();
+    if (delayUs < 1)
+        delayUs = 1;
+    if (esp_timer_start_once(g_fngOtaDeadlineTimer, delayUs) != ESP_OK ||
+        xTaskCreate(fngOtaDeadlineWorker, "fng_ota_rb", 4096, nullptr,
+                    tskIDLE_PRIORITY + 1, nullptr) != pdPASS)
+    {
+        esp_timer_stop(g_fngOtaDeadlineTimer);
+        esp_timer_delete(g_fngOtaDeadlineTimer);
+        g_fngOtaDeadlineTimer = nullptr;
+        vSemaphoreDelete(g_fngOtaDeadlineSignal);
+        g_fngOtaDeadlineSignal = nullptr;
+        g_fngOtaDeadlineStarted.store(false);
+        return;
+    }
+}
+
+void fngOtaArmDeadlineIfRunning()
+{
+    if (xTaskGetSchedulerState() == taskSCHEDULER_RUNNING)
+        fngOtaArmDeadlineWatchdog();
+}
+}
+
+// Strong override of the Arduino core's weak hook (esp32-hal-misc.c), kept in
+// firmngin.cpp so any sketch that uses Firmngin links it. Returning true keeps
+// the running image PENDING_VERIFY until loop()/the deadline decides.
+#if defined(ARDUINO) && defined(CONFIG_APP_ROLLBACK_ENABLE) && !defined(FIRMNGIN_NO_VERIFY_ROLLBACK_LATER)
+extern "C" bool verifyRollbackLater()
+{
+    fngOtaArmDeadlineIfRunning();
+    return true;
+}
+#endif
 #endif
 
 const char *NTP_SERVER = "pool.ntp.org";
@@ -118,6 +266,7 @@ Firmngin::Firmngin(const char *deviceId, const char *deviceKey, const char *brok
     {
         Console.println("ERROR: Platform not supported");
     }
+    fngOtaArmDeadlineIfRunning();
 }
 
 Firmngin::Firmngin(const char *deviceId, const char *deviceKey, const char *caCert, const char *clientCert, const char *privateKey, const char *brokerAddr, int brokerPort)
@@ -137,6 +286,7 @@ Firmngin::Firmngin(const char *deviceId, const char *deviceKey, const char *caCe
     {
         Console.println("ERROR: Platform not supported");
     }
+    fngOtaArmDeadlineIfRunning();
 }
 
 Firmngin::Firmngin(const char *deviceId, const char *deviceKey, const uint8_t *fingerprint, const char *clientCert, const char *privateKey, const char *brokerAddr, int brokerPort)
@@ -156,6 +306,7 @@ Firmngin::Firmngin(const char *deviceId, const char *deviceKey, const uint8_t *f
     {
         Console.println("ERROR: Platform not supported");
     }
+    fngOtaArmDeadlineIfRunning();
 }
 #else
 Firmngin::Firmngin(const char *deviceId, const char *deviceKey, const char *brokerAddr, int brokerPort)
@@ -1787,10 +1938,12 @@ void Firmngin::loop()
     }
 #endif
 
+    // Rollback evaluation/reporting runs even before identity/network are
+    // ready; confirmation itself is gated inside _otaRollbackLoop().
+    _otaRollbackLoop();
+
     if (!PLATFORM_SUPPORTED || !_securityReady || !_networkReady())
         return;
-
-    _otaRollbackLoop();
 
     if (_ntpSyncStartMs > 0 && !_ntpSynced)
     {
@@ -1832,6 +1985,7 @@ void Firmngin::_otaRollbackSetup()
 {
     _otaBootStartMs = fng_now_ms();
 #if defined(ESP_PLATFORM)
+    fngOtaArmDeadlineIfRunning();
     _otaRollbackReady = _otaPrefs.begin("fngin_ota", false);
     if (!_otaRollbackReady)
     {
@@ -1843,7 +1997,12 @@ void Firmngin::_otaRollbackSetup()
     _otaRollbackBootCount = _otaPrefs.getUChar("boot_cnt", 0);
     _otaPendingPartition = _otaPrefs.getUInt("target_part", 0);
     _otaSecurityVersion = _otaPrefs.getUInt("sec_ver", 0);
+    _otaNextSecurityVersion = _otaPrefs.getUInt("sec_next", 0);
+    _otaConfirmMarked = _otaPrefs.getBool("sec_ok", false);
     _otaBootFirmwareID = _otaPrefs.getString("firmware_id", "");
+    _otaImagePendingVerify = false;
+    _otaImageConfirmed = false;
+    fngOtaReadRunningImageState(_otaImagePendingVerify, _otaImageConfirmed);
     // A report survives reset until the QoS 1 outbox has drained. Never load a
     // completion while the candidate is still pending confirmation.
     _otaBootReportStatus = _otaPrefs.getString("boot_report", "");
@@ -1861,14 +2020,17 @@ void Firmngin::_otaRollbackSetup()
         _otaLastOkVersion = _firmwareVersion;
 #endif
 
+    const int candidatePartition = _otaRunningCandidatePartition();
     OtaRollbackState st;
     st.lastOkVersion = _otaLastOkVersion.c_str();
     st.pending = _otaRollbackPending;
     st.bootCount = _otaRollbackBootCount;
     st.healthCheck = _otaHealthCheck;
     st.healthCtx = _otaHealthCtx;
+    st.imagePendingVerify = _otaImagePendingVerify;
+    st.confirmReady = false; // uptime is 0 here; confirmation cannot run yet
 
-    OtaRollbackResult res = fng_ota_rollback_decide(_firmwareVersion.c_str(), st, 0, _otaRunningCandidatePartition());
+    OtaRollbackResult res = fng_ota_rollback_decide(_firmwareVersion.c_str(), st, 0, candidatePartition);
     _otaRollbackBootCount = res.nextBootCount;
     if (res.clearPending)
         _otaRollbackPending = false;
@@ -1888,6 +2050,40 @@ void Firmngin::_otaRollbackSetup()
         break;
     default:
         break;
+    }
+    const bool rolledBack = res.action == OTA_RB_REPORT_ROLLED_BACK;
+    // Power loss after mark_app_valid succeeded: hardware state is VALID while
+    // NVS still holds pending + sec_ok. Finish confirmation and promote sec_next.
+    const bool finishConfirmed = _otaRollbackPending && candidatePartition == 1 &&
+                                 _otaImageConfirmed && _otaConfirmMarked;
+    OtaSecurityVersionState sv;
+    sv.installed = _otaSecurityVersion;
+    sv.candidate = _otaNextSecurityVersion;
+    sv.pending = _otaRollbackPending;
+    sv.candidatePartition = candidatePartition;
+    sv.imageConfirmed = _otaImageConfirmed;
+    sv.confirmMarked = _otaConfirmMarked;
+    sv.discardCandidate = rolledBack;
+    OtaSecurityVersionResult svr = fng_ota_security_version_decide(sv);
+    if (svr.installed > _otaSecurityVersion)
+        _otaSecurityVersion = svr.installed; // sec_ver never decreases
+    if (svr.clearCandidate || rolledBack)
+    {
+        _otaNextSecurityVersion = 0;
+        _otaConfirmMarked = false;
+    }
+    if (finishConfirmed)
+    {
+        _otaRollbackPending = false;
+        _otaLastOkVersion = _firmwareVersion;
+        _otaRollbackBootCount = 0;
+        if (_otaBootReportStatus.length() == 0)
+        {
+            _otaBootReportStatus = "confirmed";
+            _otaBootReportMessage = "Firmware boot confirmed";
+            _otaBootReportCode = "";
+        }
+        _otaConfirmMarked = false;
     }
     // Save a terminal report before clearing pending so a reset cannot lose it.
     if (_otaBootReportStatus.length() > 0 && !_persistOtaBootReport())
@@ -1992,71 +2188,177 @@ void Firmngin::_otaRollbackLoop()
             _Debug("OTA rollback: boot_pending report failed");
     }
 
-    // Mark the running firmware valid once it has been stable for the grace period.
-    if (_otaRollbackPending && !_otaRollbackMarkAttemptedThisBoot &&
-        fng_now_ms() - _otaBootStartMs >= OTA_ROLLBACK_BOOT_OK_MS)
+    // Deadline reached but the bootloader cannot roll back: keep running and
+    // report once the server link is available.
+    if (g_fngOtaDeadlineBlocked.load() && !_otaDeadlineReported)
     {
-        // The health callback may do real checks; evaluate it at most once a second.
-        if (_otaHealthCheck != nullptr)
+        _Debug("OTA rollback: boot confirmation timed out; rollback is not possible");
+        if (_mqttIsConnected())
         {
-            const unsigned long nowMs = fng_now_ms();
-            if (nowMs - _otaHealthCheckMs < 1000UL)
-                return;
-            _otaHealthCheckMs = nowMs;
-        }
-        OtaRollbackState st;
-        st.lastOkVersion = _otaLastOkVersion.c_str();
-        st.pending = _otaRollbackPending;
-        st.bootCount = _otaRollbackBootCount;
-        st.healthCheck = _otaHealthCheck;
-        st.healthCtx = _otaHealthCtx;
-
-        OtaRollbackResult res = fng_ota_rollback_decide(_firmwareVersion.c_str(), st, fng_now_ms() - _otaBootStartMs, _otaRunningCandidatePartition());
-        if (res.action == OTA_RB_MARK_VALID)
-        {
-            _otaRollbackMarkAttemptedThisBoot = true;
-#if defined(ESP_PLATFORM)
-            if (esp_ota_mark_app_valid_cancel_rollback() != ESP_OK)
-            {
-                _otaBootReportStatus = "failed";
-                _otaBootReportMessage = "Firmware boot confirmation failed";
-                _otaBootReportCode = FNG_OTA_CODE_HEALTH_CHECK_FAILED;
-                _otaRollbackReportPublished = false;
-                _otaBootReportRetryMs = 0;
-                _persistOtaBootReport();
-                _Debug("OTA rollback: failed to mark running firmware valid");
-                return;
-            }
-#endif
-            _otaBootReportStatus = "confirmed";
-            _otaBootReportMessage = "Firmware boot confirmed";
-            _otaBootReportCode = "";
-            _otaRollbackReportPublished = false;
-            _otaBootReportRetryMs = 0;
-            if (!_persistOtaBootReport())
-            {
-                _otaBootReportStatus = "failed";
-                _otaBootReportMessage = "Boot confirmation report could not be saved";
-                _otaBootReportCode = FNG_OTA_CODE_FLASH_WRITE;
-                _persistOtaBootReport();
-                _Debug("OTA rollback: failed to persist boot confirmation report");
-                return;
-            }
-            _otaRollbackPending = false;
-            _otaLastOkVersion = _firmwareVersion;
-            _otaRollbackBootCount = 0;
-            if (!_persistOtaRollbackState())
-            {
-                _otaBootReportStatus = "failed";
-                _otaBootReportMessage = "Rollback state could not be saved";
-                _otaBootReportCode = FNG_OTA_CODE_FLASH_WRITE;
-                _persistOtaBootReport();
-                _Debug("OTA rollback: failed to persist confirmed firmware state");
-                return;
-            }
-            _Debug("OTA rollback: running firmware marked valid");
+            publishOTAStatus("failed", "Firmware boot confirmation timed out; rollback is not possible",
+                             nullptr, -1, FNG_OTA_CODE_BOOT_TIMEOUT);
+            _otaDeadlineReported = true;
         }
     }
+
+    if ((!_otaRollbackPending && !_otaImagePendingVerify) || _otaRollbackMarkAttemptedThisBoot)
+        return;
+
+    const unsigned long uptimeMs = fng_now_ms() - _otaBootStartMs;
+    if (uptimeMs < OTA_ROLLBACK_BOOT_OK_MS)
+        return;
+
+    // The health callback may do real checks; evaluate it at most once a second.
+    if (_otaHealthCheck != nullptr)
+    {
+        const unsigned long nowMs = fng_now_ms();
+        if (nowMs - _otaHealthCheckMs < 1000UL)
+            return;
+        _otaHealthCheckMs = nowMs;
+    }
+
+    OtaRollbackState st;
+    st.lastOkVersion = _otaLastOkVersion.c_str();
+    st.pending = _otaRollbackPending;
+    st.bootCount = _otaRollbackBootCount;
+    st.healthCheck = _otaHealthCheck;
+    st.healthCtx = _otaHealthCtx;
+    st.imagePendingVerify = _otaImagePendingVerify;
+    st.confirmReady = _securityReady && _networkReady();
+    if (uptimeMs >= FIRMNGIN_OTA_CONFIRM_TIMEOUT_MS)
+        st.rollbackPossible = esp_ota_check_rollback_is_possible();
+
+    OtaRollbackResult res = fng_ota_rollback_decide(_firmwareVersion.c_str(), st, uptimeMs, _otaRunningCandidatePartition());
+    if (res.action == OTA_RB_REVERT)
+    {
+        if (fngOtaHandleDeadlineRollback())
+        {
+            _otaRollbackMarkAttemptedThisBoot = true;
+            return;
+        }
+        fngOtaReadRunningImageState(_otaImagePendingVerify, _otaImageConfirmed);
+        return;
+    }
+    if (res.action == OTA_RB_REPORT_CONFIRM_TIMEOUT)
+    {
+        g_fngOtaDeadlineBlocked.store(true);
+        _otaRollbackMarkAttemptedThisBoot = true;
+        return;
+    }
+    if (res.action != OTA_RB_MARK_VALID)
+        return;
+
+    _otaRollbackMarkAttemptedThisBoot = true;
+    const bool tracked = _otaRollbackPending;
+    if (tracked)
+    {
+        // Durable intent before mark_app_valid so a power loss between mark
+        // valid and the sec_ver write can finish the promotion on the next boot.
+        _otaConfirmMarked = true;
+        if (!_persistOtaRollbackState())
+        {
+            _otaConfirmMarked = false;
+            _otaBootReportStatus = "failed";
+            _otaBootReportMessage = "Rollback state could not be saved";
+            _otaBootReportCode = FNG_OTA_CODE_FLASH_WRITE;
+            _otaRollbackReportPublished = false;
+            _otaBootReportRetryMs = 0;
+            _persistOtaBootReport();
+            _Debug("OTA rollback: failed to persist confirmation state");
+            return;
+        }
+    }
+    esp_err_t markResult = ESP_OK;
+    {
+        SemaphoreHandle_t lock = fngOtaConfirmLock();
+        if (lock != nullptr)
+            xSemaphoreTake(lock, portMAX_DELAY);
+        markResult = esp_ota_mark_app_valid_cancel_rollback();
+        if (lock != nullptr)
+            xSemaphoreGive(lock);
+    }
+    if (markResult != ESP_OK)
+    {
+        if (tracked)
+        {
+            OtaSecurityVersionState sv;
+            sv.installed = _otaSecurityVersion;
+            sv.candidate = _otaNextSecurityVersion;
+            sv.pending = true;
+            sv.candidatePartition = _otaRunningCandidatePartition();
+            sv.discardCandidate = true;
+            OtaSecurityVersionResult svr = fng_ota_security_version_decide(sv);
+            if (svr.installed > _otaSecurityVersion)
+                _otaSecurityVersion = svr.installed;
+            _otaNextSecurityVersion = 0;
+            _otaConfirmMarked = false;
+            _otaBootReportStatus = "failed";
+            _otaBootReportMessage = "Firmware boot confirmation failed";
+            _otaBootReportCode = FNG_OTA_CODE_HEALTH_CHECK_FAILED;
+            _otaRollbackReportPublished = false;
+            _otaBootReportRetryMs = 0;
+            _persistOtaBootReport();
+            _persistOtaRollbackState();
+        }
+        _Debug("OTA rollback: failed to mark running firmware valid");
+        return;
+    }
+    _otaImagePendingVerify = false;
+    _otaImageConfirmed = true;
+
+    if (!tracked)
+    {
+        // Foreign pending image (ArduinoOTA/Update.h): confirmed under the same
+        // health rules; no OTA artifact report exists for it.
+        _otaLastOkVersion = _firmwareVersion;
+        _otaRollbackBootCount = 0;
+        _persistOtaRollbackState();
+        _Debug("OTA rollback: pending image confirmed");
+        return;
+    }
+
+    // mark_app_valid succeeded: only now may the durable sec_ver be raised.
+    OtaSecurityVersionState sv;
+    sv.installed = _otaSecurityVersion;
+    sv.candidate = _otaNextSecurityVersion;
+    sv.pending = true;
+    sv.candidatePartition = _otaRunningCandidatePartition();
+    sv.imageConfirmed = true;
+    sv.confirmMarked = true;
+    OtaSecurityVersionResult svr = fng_ota_security_version_decide(sv);
+    if (svr.installed > _otaSecurityVersion)
+        _otaSecurityVersion = svr.installed;
+    // The confirmed candidate is consumed regardless of which fields changed.
+    _otaNextSecurityVersion = 0;
+    _otaConfirmMarked = false;
+
+    _otaBootReportStatus = "confirmed";
+    _otaBootReportMessage = "Firmware boot confirmed";
+    _otaBootReportCode = "";
+    _otaRollbackReportPublished = false;
+    _otaBootReportRetryMs = 0;
+    if (!_persistOtaBootReport())
+    {
+        _otaBootReportStatus = "failed";
+        _otaBootReportMessage = "Boot confirmation report could not be saved";
+        _otaBootReportCode = FNG_OTA_CODE_FLASH_WRITE;
+        _persistOtaBootReport();
+        _Debug("OTA rollback: failed to persist boot confirmation report");
+        return;
+    }
+    _otaRollbackPending = false;
+    _otaLastOkVersion = _firmwareVersion;
+    _otaRollbackBootCount = 0;
+    if (!_persistOtaRollbackState())
+    {
+        _otaBootReportStatus = "failed";
+        _otaBootReportMessage = "Rollback state could not be saved";
+        _otaBootReportCode = FNG_OTA_CODE_FLASH_WRITE;
+        _persistOtaBootReport();
+        _Debug("OTA rollback: failed to persist confirmed firmware state");
+        return;
+    }
+    _Debug("OTA rollback: running firmware marked valid");
 #endif
 }
 
@@ -2074,11 +2376,39 @@ bool Firmngin::_persistOtaRollbackState()
     const size_t securityVersionBytes = _otaPrefs.putUInt("sec_ver", _otaSecurityVersion);
     if (versionBytes == 0 || bootCountBytes == 0 || securityVersionBytes == 0)
         return false;
-    if (_otaRollbackPending &&
-        (_otaPrefs.putUInt("target_part", _otaPendingPartition) == 0 ||
-         (_otaBootFirmwareID.length() > 0 && _otaPrefs.putString("firmware_id", _otaBootFirmwareID) == 0)))
-        return false;
-    // Commit pending only after its partition and artifact identity are durable.
+    if (_otaRollbackPending)
+    {
+        if (_otaPrefs.putUInt("target_part", _otaPendingPartition) == 0 ||
+            (_otaBootFirmwareID.length() > 0 && _otaPrefs.putString("firmware_id", _otaBootFirmwareID) == 0))
+            return false;
+        if (_otaNextSecurityVersion > 0)
+        {
+            if (_otaPrefs.putUInt("sec_next", _otaNextSecurityVersion) == 0)
+                return false;
+        }
+        else if (_otaPrefs.isKey("sec_next") && !_otaPrefs.remove("sec_next"))
+        {
+            return false;
+        }
+        if (_otaConfirmMarked)
+        {
+            if (_otaPrefs.putBool("sec_ok", true) == 0)
+                return false;
+        }
+        else if (_otaPrefs.isKey("sec_ok") && !_otaPrefs.remove("sec_ok"))
+        {
+            return false;
+        }
+    }
+    else
+    {
+        if (_otaPrefs.isKey("sec_next") && !_otaPrefs.remove("sec_next"))
+            return false;
+        if (_otaPrefs.isKey("sec_ok") && !_otaPrefs.remove("sec_ok"))
+            return false;
+    }
+    // Commit pending only after its partition, artifact and security version
+    // are durable (and stale candidate keys are gone once pending is false).
     return _otaPrefs.putBool("pending", _otaRollbackPending) > 0;
 #else
     return true;

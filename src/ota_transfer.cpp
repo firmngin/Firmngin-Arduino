@@ -320,90 +320,108 @@ bool FirmnginOtaTransfer::execute()
             error_ = "OTA credential snapshot is incomplete or invalid";
         return false;
     }
-    if (request_.firmware.id.length() == 0)
-    {
+    const bool explicitInstall = request_.firmware.id.length() > 0;
+    if (!explicitInstall)
         send(FirmnginOtaEvent::Status, "checking", "Requesting manifest");
-        String path;
-        if (!fng_ota_manifest_path(request_.board, request_.model, request_.currentVersion,
-                                   request_.securityVersion, path))
+    String path;
+    const bool pathOk = explicitInstall
+        ? fng_ota_trigger_manifest_path(request_.board, request_.model, request_.currentVersion,
+                                        request_.securityVersion, request_.firmware.id, path)
+        : fng_ota_manifest_path(request_.board, request_.model, request_.currentVersion,
+                                request_.securityVersion, path);
+    if (!pathOk)
+    {
+        error_ = "OTA manifest query is too long";
+        return false;
+    }
+    HttpClient manifest;
+    if (!openRequest(manifest, request_, path, nullptr, error_))
+    {
+        errorCode_ = FNG_OTA_CODE_HTTP_ERROR;
+        return false;
+    }
+    String body;
+    const auto result = fng_read_http_body(
+        [this, &manifest](char *data, size_t size) {
+            return cancelled_ ? -1 : esp_http_client_read(manifest.handle, data, size);
+        },
+        [&manifest]() { return esp_http_client_is_complete_data_received(manifest.handle); }, body, 2048);
+    if (result != FirmnginHttpBodyResult::Complete)
+    {
+        error_ = "Manifest response is incomplete or too large";
+        errorCode_ = FNG_OTA_CODE_HTTP_ERROR;
+        return false;
+    }
+    FirmnginOtaManifestV2 v2;
+    const auto v2result = fng_parse_ota_manifest_v2(body, v2);
+    if (v2result == FirmnginOtaManifestV2Parse::Invalid)
+    {
+        error_ = FNG_OTA_ERR_MANIFEST_INVALID;
+        errorCode_ = FNG_OTA_CODE_HASH_MISMATCH;
+        return false;
+    }
+    if (v2result == FirmnginOtaManifestV2Parse::Parsed)
+    {
+        OtaTrustedKey trusted[FNG_OTA_MAX_TRUSTED_KEYS];
+        size_t trustedCount = 0;
+        trusted[trustedCount].keyId = request_.publisherKeyId.c_str();
+        trusted[trustedCount].publicKeyPem = request_.publisherKey.c_str();
+        ++trustedCount;
+        for (size_t i = 0; i < request_.trustedKeyCount && trustedCount < FNG_OTA_MAX_TRUSTED_KEYS; ++i)
         {
-            error_ = "OTA manifest query is too long";
-            return false;
-        }
-        HttpClient manifest;
-        if (!openRequest(manifest, request_, path, nullptr, error_))
-        {
-            errorCode_ = FNG_OTA_CODE_HTTP_ERROR;
-            return false;
-        }
-        String body;
-        const auto result = fng_read_http_body(
-            [this, &manifest](char *data, size_t size) {
-                return cancelled_ ? -1 : esp_http_client_read(manifest.handle, data, size);
-            },
-            [&manifest]() { return esp_http_client_is_complete_data_received(manifest.handle); }, body, 2048);
-        if (result != FirmnginHttpBodyResult::Complete)
-        {
-            error_ = "Manifest response is incomplete or too large";
-            errorCode_ = FNG_OTA_CODE_HTTP_ERROR;
-            return false;
-        }
-        FirmnginOtaManifestV2 v2;
-        const auto v2result = fng_parse_ota_manifest_v2(body, v2);
-        if (v2result == FirmnginOtaManifestV2Parse::Invalid)
-        {
-            error_ = FNG_OTA_ERR_MANIFEST_INVALID;
-            errorCode_ = FNG_OTA_CODE_HASH_MISMATCH;
-            return false;
-        }
-        if (v2result == FirmnginOtaManifestV2Parse::Parsed)
-        {
-            OtaTrustedKey trusted[FNG_OTA_MAX_TRUSTED_KEYS];
-            size_t trustedCount = 0;
-            trusted[trustedCount].keyId = request_.publisherKeyId.c_str();
-            trusted[trustedCount].publicKeyPem = request_.publisherKey.c_str();
+            trusted[trustedCount].keyId = request_.trustedKeyIds[i].c_str();
+            trusted[trustedCount].publicKeyPem = request_.trustedKeyPems[i].c_str();
             ++trustedCount;
-            for (size_t i = 0; i < request_.trustedKeyCount && trustedCount < FNG_OTA_MAX_TRUSTED_KEYS; ++i)
-            {
-                trusted[trustedCount].keyId = request_.trustedKeyIds[i].c_str();
-                trusted[trustedCount].publicKeyPem = request_.trustedKeyPems[i].c_str();
-                ++trustedCount;
-            }
-            const char *verification = fng_ota_verify_manifest_v2(
-                v2, trusted, trustedCount, request_.board, request_.model,
-                request_.securityVersion, fng_ota_verify_manifest_signature,
-                request_.firmware);
-            if (verification != nullptr)
-            {
-                error_ = verification;
-                const char *code = fng_ota_failure_code_for_verification(verification);
-                errorCode_ = code[0] != '\0' ? code : nullptr;
-                return false;
-            }
-            const char *resolvedPem = fng_ota_find_trusted_key(trusted, trustedCount,
-                                                              request_.firmware.keyId.c_str());
-            if (resolvedPem == nullptr || !publisher.reset(String(resolvedPem)))
-            {
-                error_ = FNG_OTA_ERR_MANIFEST_SIGNATURE_INVALID;
-                errorCode_ = FNG_OTA_CODE_SIGNATURE_INVALID;
-                return false;
-            }
-            acceptedSecurityVersion_ = request_.firmware.securityVersion;
         }
-        else
+        const String requestedId = request_.firmware.id;
+        FirmnginOtaManifest verified;
+        bool boardAlias = false;
+        const char *verification = fng_ota_verify_manifest_v2(
+            v2, trusted, trustedCount, request_.board, request_.model,
+            request_.securityVersion, fng_ota_verify_manifest_signature, verified,
+            explicitInstall ? requestedId.c_str() : nullptr, explicitInstall, &boardAlias);
+        if (verification != nullptr)
         {
-            const auto parsed = fng_parse_ota_manifest(body, request_.firmware);
-            if (parsed == FirmnginOtaManifestResult::UpToDate)
-            {
-                noUpdate_ = true;
-                return true;
-            }
-            if (parsed != FirmnginOtaManifestResult::Available)
-            {
-                error_ = "Manifest fields are missing or invalid";
-                return false;
-            }
+            error_ = verification;
+            const char *code = fng_ota_failure_code_for_verification(verification);
+            errorCode_ = code[0] != '\0' ? code : nullptr;
+            return false;
         }
+        request_.firmware = verified;
+        if (explicitInstall && boardAlias)
+        {
+            Console.printf("OTA manifest board alias accepted: device=%s manifest=%s\n",
+                           request_.board.c_str(), request_.firmware.board.c_str());
+        }
+        const char *resolvedPem = fng_ota_find_trusted_key(trusted, trustedCount,
+                                                          request_.firmware.keyId.c_str());
+        if (resolvedPem == nullptr || !publisher.reset(String(resolvedPem)))
+        {
+            error_ = FNG_OTA_ERR_MANIFEST_SIGNATURE_INVALID;
+            errorCode_ = FNG_OTA_CODE_SIGNATURE_INVALID;
+            return false;
+        }
+        acceptedSecurityVersion_ = request_.firmware.securityVersion;
+    }
+    else if (!explicitInstall)
+    {
+        const auto parsed = fng_parse_ota_manifest(body, request_.firmware);
+        if (parsed == FirmnginOtaManifestResult::UpToDate)
+        {
+            noUpdate_ = true;
+            return true;
+        }
+        if (parsed != FirmnginOtaManifestResult::Available)
+        {
+            error_ = "Manifest fields are missing or invalid";
+            return false;
+        }
+    }
+    // Old server without v2 fields on the explicit-install path keeps the
+    // legacy behavior: use the id/sha256 already supplied by the trigger or
+    // checkOTA(). An explicit trigger never becomes "up to date".
+    if (!explicitInstall)
+    {
         const String message = String("Update available: ") + request_.firmware.version;
         send(FirmnginOtaEvent::Status, "available", message.c_str());
     }

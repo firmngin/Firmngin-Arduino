@@ -1391,7 +1391,12 @@ private:
     int _otaRollbackBootCount = 0;
     String _otaLastOkVersion;
     uint32_t _otaPendingPartition = 0;
-    uint32_t _otaSecurityVersion = 0;
+    uint32_t _otaSecurityVersion = 0;      // NVS "sec_ver": durable, raised only after confirmation
+    uint32_t _otaNextSecurityVersion = 0;  // NVS "sec_next": candidate value while pending
+    bool _otaConfirmMarked = false;        // NVS "sec_ok": mark_app_valid attempted for candidate
+    bool _otaImagePendingVerify = false;   // running partition state == ESP_OTA_IMG_PENDING_VERIFY
+    bool _otaImageConfirmed = false;       // running partition state == ESP_OTA_IMG_VALID
+    bool _otaDeadlineReported = false;
     String _otaBootFirmwareID;
     unsigned long _otaBootReportRetryMs = 0;
     bool _otaRollbackMarkAttemptedThisBoot = false;

@@ -65,7 +65,8 @@ inline const char *fng_ota_failure_code_for_verification(const char *message)
         return FNG_OTA_CODE_TARGET_MISMATCH;
     if (fng_ota_message_starts_with(message, "OTA_SECURITY_VERSION_ROLLBACK"))
         return FNG_OTA_CODE_DOWNGRADE_REFUSED;
-    if (fng_ota_message_starts_with(message, "OTA_MANIFEST_INVALID"))
+    if (fng_ota_message_starts_with(message, "OTA_MANIFEST_INVALID") ||
+        fng_ota_message_starts_with(message, "OTA_MANIFEST_ID_MISMATCH"))
         return FNG_OTA_CODE_HASH_MISMATCH;
     return "";
 }
