@@ -1,6 +1,7 @@
 #include "firmngin_identity.h"
 #include "fng_fs.h"
 #include "identity_meta.h"
+#include "identity_store.h"
 
 #if defined(ESP_PLATFORM)
 #include <sys/stat.h>
@@ -10,35 +11,7 @@
 
 namespace
 {
-    struct IdentityPaths
-    {
-        const char *meta;
-        const char *clientCert;
-        const char *privateKey;
-        const char *caCert;
-        const char *serviceCaCert;
-    };
-
     static const char *IDENTITY_DIR = "/firmnginfs";
-    static const IdentityPaths ACTIVE_PATHS = {
-        "/firmnginfs/meta.txt",
-        "/firmnginfs/client.pem",
-        "/firmnginfs/private.pem",
-        "/firmnginfs/ca.pem",
-        "/firmnginfs/service_ca.pem"};
-    static const IdentityPaths STAGED_PATHS = {
-        "/firmnginfs/meta.next",
-        "/firmnginfs/client.next",
-        "/firmnginfs/private.next",
-        "/firmnginfs/ca.next",
-        "/firmnginfs/service_ca.next"};
-    static const IdentityPaths BACKUP_PATHS = {
-        "/firmnginfs/meta.bak",
-        "/firmnginfs/client.bak",
-        "/firmnginfs/private.bak",
-        "/firmnginfs/ca.bak",
-        "/firmnginfs/service_ca.bak"};
-    static const char *COMMIT_MARKER_PATH = "/firmnginfs/commit.pending";
 
     static const char *LEGACY_META_PATH = "/firmngin/meta.txt";
     static const char *LEGACY_CLIENT_CERT_PATH = "/firmngin/client.pem";
@@ -56,14 +29,6 @@ namespace
         return false;
 #endif
     }
-
-
-
-
-
-
-
-
 
     bool mountFS(bool allowFormat = false)
     {
@@ -147,8 +112,8 @@ namespace
         if (file == nullptr)
             return false;
         const size_t written = content.length() == 0 ? 0u : fwrite(content.c_str(), 1, content.length(), file);
-        fclose(file);
-        return written == content.length();
+        const bool closeOK = fclose(file) == 0;
+        return written == content.length() && closeOK;
 #else
         (void)path;
         (void)content;
@@ -156,164 +121,39 @@ namespace
 #endif
     }
 
-    void removeFile(const char *path)
+    struct EspFileOps
     {
-#if defined(ESP_PLATFORM)
-        if (fileExists(path))
-            remove(fng_fs_path(path).c_str());
-#endif
-    }
+        bool exists(const char *path) { return fileExists(path); }
+        bool read(const char *path, String &out) { return readTextFile(path, out); }
+        bool write(const char *path, const String &content) { return writeTextFile(path, content); }
 
-    void removePathSet(const IdentityPaths &paths)
-    {
-        removeFile(paths.meta);
-        removeFile(paths.clientCert);
-        removeFile(paths.privateKey);
-        removeFile(paths.caCert);
-        removeFile(paths.serviceCaCert);
-    }
-
-    bool renameFile(const char *from, const char *to)
-    {
+        bool remove(const char *path)
+        {
 #if defined(ESP_PLATFORM)
-        if (!fileExists(from))
-            return true;
-        removeFile(to);
-        return rename(fng_fs_path(from).c_str(), fng_fs_path(to).c_str()) == 0;
+            return ::remove(fng_fs_path(path).c_str()) == 0;
 #else
-        (void)from;
-        (void)to;
-        return false;
+            (void)path;
+            return false;
 #endif
-    }
-
-
-
-    bool loadRecord(const IdentityPaths &paths, FirmnginIdentityRecord &out)
-    {
-        out = FirmnginIdentityRecord();
-        String meta;
-        if (!readTextFile(paths.meta, meta) || !parseMeta(meta, out))
-            return false;
-        readTextFile(paths.clientCert, out.clientCert);
-        readTextFile(paths.privateKey, out.privateKey);
-        readTextFile(paths.caCert, out.caCert);
-        readTextFile(paths.serviceCaCert, out.serviceCaCert);
-        return validateIdentityRecord(out);
-    }
-
-    bool anyPathExists(const IdentityPaths &paths)
-    {
-        return fileExists(paths.meta) ||
-               fileExists(paths.clientCert) ||
-               fileExists(paths.privateKey) ||
-               fileExists(paths.caCert) ||
-               fileExists(paths.serviceCaCert);
-    }
-
-    bool restoreBackupFile(const char *backupPath, const char *activePath)
-    {
-        if (!fileExists(backupPath))
-            return true;
-        String content;
-        return readTextFile(backupPath, content) && writeTextFile(activePath, content);
-    }
-
-    bool restoreBackupIdentity(bool removeUnbackedActive)
-    {
-        if (removeUnbackedActive)
-            removePathSet(ACTIVE_PATHS);
-        bool restored = true;
-        restored = restoreBackupFile(BACKUP_PATHS.clientCert, ACTIVE_PATHS.clientCert) && restored;
-        restored = restoreBackupFile(BACKUP_PATHS.privateKey, ACTIVE_PATHS.privateKey) && restored;
-        restored = restoreBackupFile(BACKUP_PATHS.caCert, ACTIVE_PATHS.caCert) && restored;
-        restored = restoreBackupFile(BACKUP_PATHS.serviceCaCert, ACTIVE_PATHS.serviceCaCert) && restored;
-        restored = restoreBackupFile(BACKUP_PATHS.meta, ACTIVE_PATHS.meta) && restored;
-        return restored;
-    }
-
-    void recoverInterruptedCommit()
-    {
-        if (!fileExists(COMMIT_MARKER_PATH))
-            return;
-
-        FirmnginIdentityRecord active;
-        if (loadRecord(ACTIVE_PATHS, active))
-        {
-            removePathSet(BACKUP_PATHS);
-        }
-        else
-        {
-            const bool hasBackup = anyPathExists(BACKUP_PATHS);
-            const bool backupWasComplete = fileExists(BACKUP_PATHS.meta) || !hasBackup;
-            if (!restoreBackupIdentity(backupWasComplete))
-                return;
-            removePathSet(BACKUP_PATHS);
-        }
-        removePathSet(STAGED_PATHS);
-        removeFile(COMMIT_MARKER_PATH);
-    }
-
-    bool commitStagedIdentity()
-    {
-        FirmnginIdentityRecord staged;
-        if (!loadRecord(STAGED_PATHS, staged))
-            return false;
-
-        removePathSet(BACKUP_PATHS);
-        if (!writeTextFile(COMMIT_MARKER_PATH, "1"))
-            return false;
-
-        bool backupOK = true;
-        backupOK = renameFile(ACTIVE_PATHS.clientCert, BACKUP_PATHS.clientCert) && backupOK;
-        backupOK = renameFile(ACTIVE_PATHS.privateKey, BACKUP_PATHS.privateKey) && backupOK;
-        backupOK = renameFile(ACTIVE_PATHS.caCert, BACKUP_PATHS.caCert) && backupOK;
-        backupOK = renameFile(ACTIVE_PATHS.serviceCaCert, BACKUP_PATHS.serviceCaCert) && backupOK;
-        backupOK = renameFile(ACTIVE_PATHS.meta, BACKUP_PATHS.meta) && backupOK;
-        if (!backupOK)
-        {
-            if (!restoreBackupIdentity(false))
-                return false;
-            removePathSet(BACKUP_PATHS);
-            removeFile(COMMIT_MARKER_PATH);
-            return false;
         }
 
-        bool commitOK = true;
-        commitOK = renameFile(STAGED_PATHS.clientCert, ACTIVE_PATHS.clientCert) && commitOK;
-        commitOK = renameFile(STAGED_PATHS.privateKey, ACTIVE_PATHS.privateKey) && commitOK;
-        commitOK = renameFile(STAGED_PATHS.caCert, ACTIVE_PATHS.caCert) && commitOK;
-        commitOK = renameFile(STAGED_PATHS.serviceCaCert, ACTIVE_PATHS.serviceCaCert) && commitOK;
-        commitOK = renameFile(STAGED_PATHS.meta, ACTIVE_PATHS.meta) && commitOK;
-
-        FirmnginIdentityRecord committed;
-        if (!commitOK || !loadRecord(ACTIVE_PATHS, committed))
+        bool rename(const char *from, const char *to)
         {
-            if (!restoreBackupIdentity(true))
-                return false;
-            removePathSet(BACKUP_PATHS);
-            removePathSet(STAGED_PATHS);
-            removeFile(COMMIT_MARKER_PATH);
+#if defined(ESP_PLATFORM)
+            return ::rename(fng_fs_path(from).c_str(), fng_fs_path(to).c_str()) == 0;
+#else
+            (void)from;
+            (void)to;
             return false;
+#endif
         }
+    };
 
-        removePathSet(BACKUP_PATHS);
-        removeFile(COMMIT_MARKER_PATH);
-        return true;
-    }
-
-    void removeIdentityFiles(const char *metaPath, const char *clientPath, const char *privatePath, const char *caPath, const char *serviceCaPath)
+    IdentityStore<EspFileOps> &identityStore()
     {
-        if (fileExists(metaPath))
-            removeFile(metaPath);
-        if (fileExists(clientPath))
-            removeFile(clientPath);
-        if (fileExists(privatePath))
-            removeFile(privatePath);
-        if (fileExists(caPath))
-            removeFile(caPath);
-        if (fileExists(serviceCaPath))
-            removeFile(serviceCaPath);
+        static EspFileOps ops;
+        static IdentityStore<EspFileOps> store(ops);
+        return store;
     }
 
 #if defined(ARDUINO) && defined(FIRMNGIN_FACTORY_SERIAL) && (FIRMNGIN_FACTORY_SERIAL != 0)
@@ -339,8 +179,7 @@ namespace FirmnginIdentity
 #else
         if (!mountFS())
             return false;
-        recoverInterruptedCommit();
-        const bool loaded = loadRecord(ACTIVE_PATHS, out);
+        const bool loaded = identityStore().load(out);
         unmountFS();
         return loaded;
 #endif
@@ -356,36 +195,7 @@ namespace FirmnginIdentity
             return false;
         if (!mountFS(true))
             return false;
-        recoverInterruptedCommit();
-        removePathSet(STAGED_PATHS);
-
-        String meta;
-        meta += "device_id=" + record.deviceId + "\n";
-        meta += "device_key=" + record.deviceKey + "\n";
-        if (record.decryptor.length() > 0)
-            meta += "decryptor=" + record.decryptor + "\n";
-        meta += "tls=" + record.tlsMode + "\n";
-        if (record.fingerprintHex.length() > 0)
-            meta += "fingerprint=" + record.fingerprintHex + "\n";
-        if (record.brokerAddr.length() > 0)
-            meta += "broker=" + record.brokerAddr + "\n";
-        meta += "broker_port=" + String(record.brokerPort > 0 ? record.brokerPort : 58884) + "\n";
-        meta += "api_base_url=" + record.apiBaseUrl + "\n";
-        meta += "ota_base_url=" + record.otaBaseUrl + "\n";
-        if (record.audioStreamUrl.length() > 0)
-            meta += "audio_stream_url=" + record.audioStreamUrl + "\n";
-        if (record.audioStreamToken.length() > 0)
-            meta += "audio_stream_token=" + record.audioStreamToken + "\n";
-
-        const bool staged =
-            writeTextFile(STAGED_PATHS.clientCert, record.clientCert) &&
-            writeTextFile(STAGED_PATHS.privateKey, record.privateKey) &&
-            (record.caCert.length() == 0 || writeTextFile(STAGED_PATHS.caCert, record.caCert)) &&
-            writeTextFile(STAGED_PATHS.serviceCaCert, record.serviceCaCert) &&
-            writeTextFile(STAGED_PATHS.meta, meta);
-        const bool saved = staged && commitStagedIdentity();
-        if (!saved)
-            removePathSet(STAGED_PATHS);
+        const bool saved = identityStore().save(record);
         unmountFS();
         return saved;
 #endif
@@ -398,21 +208,26 @@ namespace FirmnginIdentity
 #else
         if (!mountFS())
             return false;
-        removePathSet(ACTIVE_PATHS);
-        removePathSet(STAGED_PATHS);
-        removePathSet(BACKUP_PATHS);
-        removeFile(COMMIT_MARKER_PATH);
-        removeIdentityFiles(LEGACY_META_PATH, LEGACY_CLIENT_CERT_PATH, LEGACY_PRIVATE_KEY_PATH, LEGACY_CA_CERT_PATH, LEGACY_SERVICE_CA_CERT_PATH);
+        IdentityStore<EspFileOps> &store = identityStore();
+        store.removePathSet(store.layout.active);
+        store.removePathSet(store.layout.staged);
+        store.removePathSet(store.layout.backup);
+        store.removeFile(store.layout.marker);
+        store.removeFile(LEGACY_META_PATH);
+        store.removeFile(LEGACY_CLIENT_CERT_PATH);
+        store.removeFile(LEGACY_PRIVATE_KEY_PATH);
+        store.removeFile(LEGACY_CA_CERT_PATH);
+        store.removeFile(LEGACY_SERVICE_CA_CERT_PATH);
         const bool cleared =
-            !anyPathExists(ACTIVE_PATHS) &&
-            !anyPathExists(STAGED_PATHS) &&
-            !anyPathExists(BACKUP_PATHS) &&
-            !fileExists(COMMIT_MARKER_PATH) &&
-            !fileExists(LEGACY_META_PATH) &&
-            !fileExists(LEGACY_CLIENT_CERT_PATH) &&
-            !fileExists(LEGACY_PRIVATE_KEY_PATH) &&
-            !fileExists(LEGACY_CA_CERT_PATH) &&
-            !fileExists(LEGACY_SERVICE_CA_CERT_PATH);
+            !store.anyPathExists(store.layout.active) &&
+            !store.anyPathExists(store.layout.staged) &&
+            !store.anyPathExists(store.layout.backup) &&
+            !store.fileExists(store.layout.marker) &&
+            !store.fileExists(LEGACY_META_PATH) &&
+            !store.fileExists(LEGACY_CLIENT_CERT_PATH) &&
+            !store.fileExists(LEGACY_PRIVATE_KEY_PATH) &&
+            !store.fileExists(LEGACY_CA_CERT_PATH) &&
+            !store.fileExists(LEGACY_SERVICE_CA_CERT_PATH);
         unmountFS();
         return cleared;
 #endif
@@ -449,8 +264,13 @@ namespace FirmnginIdentity
                         Serial.println("FNGIN:provision_failed storage");
                         continue;
                     }
-                    recoverInterruptedCommit();
-                    removePathSet(STAGED_PATHS);
+                    IdentityStore<EspFileOps> &store = identityStore();
+                    if (!store.recoverInterruptedCommit() || !store.removePathSet(store.layout.staged))
+                    {
+                        unmountFS();
+                        Serial.println("FNGIN:provision_failed storage");
+                        continue;
+                    }
                     unmountFS();
                     gMetaBuffer = "";
                     gPendingCertKind = "";
@@ -482,20 +302,21 @@ namespace FirmnginIdentity
                     Serial.println("FNGIN:provision_failed storage");
                     continue;
                 }
+                IdentityStore<EspFileOps> &store = identityStore();
                 bool stored = false;
                 bool supportedKind = true;
                 if (gPendingCertKind == "client")
                     stored = isCertificatePEM(gPendingCertBody) &&
-                             writeTextFile(STAGED_PATHS.clientCert, gPendingCertBody);
+                             store.writeTextFile(store.layout.staged.clientCert, gPendingCertBody);
                 else if (gPendingCertKind == "private")
                     stored = isPrivateKeyPEM(gPendingCertBody) &&
-                             writeTextFile(STAGED_PATHS.privateKey, gPendingCertBody);
+                             store.writeTextFile(store.layout.staged.privateKey, gPendingCertBody);
                 else if (gPendingCertKind == "ca")
                     stored = isCertificatePEM(gPendingCertBody) &&
-                             writeTextFile(STAGED_PATHS.caCert, gPendingCertBody);
+                             store.writeTextFile(store.layout.staged.caCert, gPendingCertBody);
                 else if (gPendingCertKind == "service_ca")
                     stored = isCertificatePEM(gPendingCertBody) &&
-                             writeTextFile(STAGED_PATHS.serviceCaCert, gPendingCertBody);
+                             store.writeTextFile(store.layout.staged.serviceCaCert, gPendingCertBody);
                 else
                     supportedKind = false;
                 unmountFS();
@@ -534,7 +355,8 @@ namespace FirmnginIdentity
                     Serial.println("FNGIN:provision_failed storage");
                     continue;
                 }
-                if (!writeTextFile(STAGED_PATHS.meta, gMetaBuffer))
+                IdentityStore<EspFileOps> &store = identityStore();
+                if (!store.writeTextFile(store.layout.staged.meta, gMetaBuffer))
                 {
                     unmountFS();
                     Serial.println("FNGIN:provision_failed storage");
@@ -542,15 +364,15 @@ namespace FirmnginIdentity
                 }
 
                 FirmnginIdentityRecord staged;
-                if (!loadRecord(STAGED_PATHS, staged))
+                if (!store.loadRecord(store.layout.staged, staged))
                 {
-                    removeFile(STAGED_PATHS.meta);
+                    store.removeFile(store.layout.staged.meta);
                     unmountFS();
                     Serial.println("FNGIN:provision_failed identity");
                     continue;
                 }
 
-                if (!commitStagedIdentity())
+                if (!store.commitStagedIdentity())
                 {
                     unmountFS();
                     Serial.println("FNGIN:provision_failed storage");

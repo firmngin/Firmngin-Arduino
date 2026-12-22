@@ -211,4 +211,53 @@ inline bool validateIdentityRecord(const FirmnginIdentityRecord &record, bool re
     return true;
 }
 
+// Identity recovery state machine. The active/.bak/.next file sets and the
+// commit.pending marker are classified from the filesystem, then recovery
+// decides what to do. Recovery is non-destructive: the active set is only
+// replaced from a complete, VALID source (.next or .bak) and is never deleted
+// when nothing validates.
+enum IdentitySetStatus
+{
+    ID_SET_NONE = 0,   // no identity files exist
+    ID_SET_PARTIAL,    // a required file is missing (meta/client/private/service CA)
+    ID_SET_INVALID,    // required files exist but the record does not validate
+    ID_SET_VALID       // loadRecord succeeds (ca may be absent, e.g. fingerprint)
+};
+
+enum IdentityRecoveryAction
+{
+    ID_RECOVER_NONE = 0,       // no commit.pending: nothing to do
+    ID_RECOVER_KEEP_ACTIVE,    // active valid: drop .bak/.next and the marker
+    ID_RECOVER_INSTALL_STAGED, // .next valid: install .next, then drop .bak and marker
+    ID_RECOVER_RESTORE_BACKUP, // .bak valid: restore .bak, then drop .next and marker
+    ID_RECOVER_LEAVE_UNTOUCHED // nothing validates: leave every file, load() fails
+};
+
+struct IdentityRecoveryState
+{
+    bool commitMarker = false;
+    IdentitySetStatus active = ID_SET_NONE;
+    IdentitySetStatus backup = ID_SET_NONE;
+    IdentitySetStatus staged = ID_SET_NONE;
+};
+
+inline IdentityRecoveryAction fng_identity_recovery_decide(const IdentityRecoveryState &state)
+{
+    if (!state.commitMarker)
+        return ID_RECOVER_NONE;
+    // A valid active set always wins: a leftover marker must never replace or
+    // delete an identity the running firmware can already use.
+    if (state.active == ID_SET_VALID)
+        return ID_RECOVER_KEEP_ACTIVE;
+    // Prefer a complete staged replacement (commit was after validation and
+    // before/inside the rename); fall back to the validated backup.
+    if (state.staged == ID_SET_VALID)
+        return ID_RECOVER_INSTALL_STAGED;
+    if (state.backup == ID_SET_VALID)
+        return ID_RECOVER_RESTORE_BACKUP;
+    // Nothing usable: leave all files and the marker untouched so load() fails
+    // and a later save()/provisioning can still overwrite the state safely.
+    return ID_RECOVER_LEAVE_UNTOUCHED;
+}
+
 #endif // FIRMNGIN_IDENTITY_META_H

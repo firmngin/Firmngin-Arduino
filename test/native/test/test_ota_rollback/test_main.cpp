@@ -54,6 +54,7 @@ void test_same_version_in_candidate_partition_is_not_rollback()
 void test_mark_valid_after_grace_period()
 {
     OtaRollbackState st = {"1.0.0", true, 1};
+    st.serverReached = true;
     OtaRollbackResult r = fng_ota_rollback_decide("1.0.1", st, OTA_ROLLBACK_BOOT_OK_MS);
     TEST_ASSERT_EQUAL_INT(OTA_RB_MARK_VALID, r.action);
     TEST_ASSERT_TRUE(r.clearPending);
@@ -81,6 +82,7 @@ void test_boot_failed_fires_once()
 void test_last_ok_updates_on_mark_valid()
 {
     OtaRollbackState st = {"1.0.0", true, 0};
+    st.serverReached = true;
     OtaRollbackResult r = fng_ota_rollback_decide("1.0.1", st, OTA_ROLLBACK_BOOT_OK_MS);
     TEST_ASSERT_EQUAL_INT(OTA_RB_MARK_VALID, r.action);
     TEST_ASSERT_TRUE(r.setLastOk);
@@ -121,6 +123,7 @@ void test_health_check_true_marks_valid_after_grace()
 {
     bool healthy = true;
     OtaRollbackState st = {"1.0.0", true, 1};
+    st.serverReached = true;
     st.healthCheck = health_from_ctx;
     st.healthCtx = &healthy;
     OtaRollbackResult r = fng_ota_rollback_decide("1.0.1", st, OTA_ROLLBACK_BOOT_OK_MS);
@@ -133,6 +136,7 @@ void test_health_check_true_marks_valid_after_grace()
 void test_null_health_check_keeps_legacy_confirmation()
 {
     OtaRollbackState st = {"1.0.0", true, 1};
+    st.serverReached = true;
     st.healthCheck = nullptr;
     st.healthCtx = nullptr;
     OtaRollbackResult r = fng_ota_rollback_decide("1.0.1", st, OTA_ROLLBACK_BOOT_OK_MS);
@@ -148,8 +152,48 @@ void test_confirm_requires_ready_identity_and_network()
     OtaRollbackState st = {"1.0.0", true, 1};
     st.imagePendingVerify = true;
     st.confirmReady = false;
+    st.serverReached = true;
     OtaRollbackResult r = fng_ota_rollback_decide("1.0.1", st, OTA_ROLLBACK_BOOT_OK_MS);
     TEST_ASSERT_EQUAL_INT(OTA_RB_NOOP, r.action);
+    TEST_ASSERT_FALSE(r.clearPending);
+    TEST_ASSERT_FALSE(r.setLastOk);
+}
+
+void test_confirm_requires_server_session()
+{
+    OtaRollbackState st = {"1.0.0", true, 1};
+    st.imagePendingVerify = true;
+    st.serverReached = false;
+    OtaRollbackResult r = fng_ota_rollback_decide("1.0.1", st, OTA_ROLLBACK_BOOT_OK_MS);
+    TEST_ASSERT_EQUAL_INT(OTA_RB_NOOP, r.action);
+    TEST_ASSERT_FALSE(r.clearPending);
+    TEST_ASSERT_FALSE(r.setLastOk);
+    st.serverReached = true;
+    r = fng_ota_rollback_decide("1.0.1", st, OTA_ROLLBACK_BOOT_OK_MS);
+    TEST_ASSERT_EQUAL_INT(OTA_RB_MARK_VALID, r.action);
+    TEST_ASSERT_TRUE(r.clearPending);
+    TEST_ASSERT_TRUE(r.setLastOk);
+}
+
+void test_latched_server_session_survives_disconnect()
+{
+    // serverReached is a latch: a brief disconnect after the session was
+    // established does not block confirmation (confirmReady stays true when
+    // identity and network are ready).
+    OtaRollbackState st = {"1.0.0", true, 1};
+    st.imagePendingVerify = true;
+    st.serverReached = true;
+    OtaRollbackResult r = fng_ota_rollback_decide("1.0.1", st, OTA_ROLLBACK_BOOT_OK_MS);
+    TEST_ASSERT_EQUAL_INT(OTA_RB_MARK_VALID, r.action);
+}
+
+void test_deadline_reverts_without_server_session()
+{
+    OtaRollbackState st = {"1.0.0", true, 1};
+    st.imagePendingVerify = true;
+    st.serverReached = false;
+    OtaRollbackResult r = fng_ota_rollback_decide("1.0.1", st, FIRMNGIN_OTA_CONFIRM_TIMEOUT_MS);
+    TEST_ASSERT_EQUAL_INT(OTA_RB_REVERT, r.action);
     TEST_ASSERT_FALSE(r.clearPending);
     TEST_ASSERT_FALSE(r.setLastOk);
 }
@@ -208,6 +252,7 @@ void test_pending_state_without_hardware_pending_can_still_confirm()
 {
     OtaRollbackState st = {"1.0.0", true, 1};
     st.imagePendingVerify = false;
+    st.serverReached = true;
     OtaRollbackResult r = fng_ota_rollback_decide("1.0.1", st, FIRMNGIN_OTA_CONFIRM_TIMEOUT_MS);
     TEST_ASSERT_EQUAL_INT(OTA_RB_MARK_VALID, r.action);
     TEST_ASSERT_TRUE(r.clearPending);
@@ -218,6 +263,7 @@ void test_foreign_pending_image_confirms_without_nvs_pending()
 {
     OtaRollbackState st = {"1.0.0", false, 0};
     st.imagePendingVerify = true;
+    st.serverReached = true;
     OtaRollbackResult early = fng_ota_rollback_decide("1.0.1", st, 1000);
     TEST_ASSERT_EQUAL_INT(OTA_RB_NOOP, early.action);
     TEST_ASSERT_EQUAL_INT(0, early.nextBootCount);
@@ -232,6 +278,7 @@ void test_foreign_pending_image_waits_for_health_and_readiness()
 {
     OtaRollbackState st = {"1.0.0", false, 0};
     st.imagePendingVerify = true;
+    st.serverReached = true;
     bool healthy = false;
     st.healthCheck = health_from_ctx;
     st.healthCtx = &healthy;
@@ -244,6 +291,22 @@ void test_foreign_pending_image_waits_for_health_and_readiness()
     st.confirmReady = true;
     r = fng_ota_rollback_decide("1.0.1", st, OTA_ROLLBACK_BOOT_OK_MS);
     TEST_ASSERT_EQUAL_INT(OTA_RB_MARK_VALID, r.action);
+}
+
+void test_foreign_pending_image_requires_server_session()
+{
+    OtaRollbackState st = {"1.0.0", false, 0};
+    st.imagePendingVerify = true;
+    st.serverReached = false;
+    OtaRollbackResult r = fng_ota_rollback_decide("1.0.1", st, OTA_ROLLBACK_BOOT_OK_MS);
+    TEST_ASSERT_EQUAL_INT(OTA_RB_NOOP, r.action);
+    r = fng_ota_rollback_decide("1.0.1", st, FIRMNGIN_OTA_CONFIRM_TIMEOUT_MS);
+    TEST_ASSERT_EQUAL_INT(OTA_RB_REVERT, r.action);
+    st.serverReached = true;
+    r = fng_ota_rollback_decide("1.0.1", st, OTA_ROLLBACK_BOOT_OK_MS);
+    TEST_ASSERT_EQUAL_INT(OTA_RB_MARK_VALID, r.action);
+    TEST_ASSERT_FALSE(r.clearPending);
+    TEST_ASSERT_TRUE(r.setLastOk);
 }
 
 void test_foreign_pending_image_reverts_at_deadline()
@@ -374,6 +437,9 @@ int main(int argc, char **argv)
     RUN_TEST(test_health_check_true_marks_valid_after_grace);
     RUN_TEST(test_null_health_check_keeps_legacy_confirmation);
     RUN_TEST(test_confirm_requires_ready_identity_and_network);
+    RUN_TEST(test_confirm_requires_server_session);
+    RUN_TEST(test_latched_server_session_survives_disconnect);
+    RUN_TEST(test_deadline_reverts_without_server_session);
     RUN_TEST(test_deadline_reverts_pending_image);
     RUN_TEST(test_deadline_not_before_timeout);
     RUN_TEST(test_deadline_reports_when_rollback_impossible);
@@ -382,6 +448,7 @@ int main(int argc, char **argv)
     RUN_TEST(test_pending_state_without_hardware_pending_can_still_confirm);
     RUN_TEST(test_foreign_pending_image_confirms_without_nvs_pending);
     RUN_TEST(test_foreign_pending_image_waits_for_health_and_readiness);
+    RUN_TEST(test_foreign_pending_image_requires_server_session);
     RUN_TEST(test_foreign_pending_image_reverts_at_deadline);
     RUN_TEST(test_sec_version_promotes_only_after_confirmed_mark);
     RUN_TEST(test_sec_version_power_loss_recovery_next_boot);

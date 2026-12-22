@@ -1298,6 +1298,8 @@ private:
     bool _rxRetained[2] = {};
     std::atomic<bool> _mqttUp{false};
     std::atomic<bool> _mqttHelloPending{false};
+    // Boot-scoped latch: platform MQTT session reached the server at least once.
+    std::atomic<bool> _mqttServerReached{false};
     String _mqttWillTopic;
     QueueHandle_t _mqttInbox = nullptr;
     SemaphoreHandle_t _mqttLock = nullptr;

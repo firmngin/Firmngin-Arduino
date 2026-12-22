@@ -443,6 +443,11 @@ void Firmngin::_mqttAfterConnect()
     if (!_mqttUp || !_mqttHelloPending)
         return;
     _mqttHelloPending = false;
+    // Authenticated platform MQTT session is up: the broker accepted the
+    // device credentials (CONNACK) and the platform subscriptions and online
+    // LWT were issued. Latched for this boot so a later brief disconnect cannot
+    // block OTA confirmation.
+    _mqttServerReached.store(true);
     if (_debug)
         Console.println("Successfully connected");
     syncFirmwareInfo();

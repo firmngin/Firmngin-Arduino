@@ -38,6 +38,11 @@ struct OtaRollbackState
     bool imagePendingVerify = false;
     // Identity and network are ready; confirmation stays blocked otherwise.
     bool confirmReady = true;
+    // The MQTT session to the Firmngin server was established at least once
+    // during this boot (latched; a later brief disconnect does not clear it).
+    // Confirmation of a pending image stays blocked until this is true, so a
+    // new image is never confirmed before it has reached the server.
+    bool serverReached = false;
     // esp_ota_check_rollback_is_possible(); only consulted at the deadline.
     bool rollbackPossible = true;
 };

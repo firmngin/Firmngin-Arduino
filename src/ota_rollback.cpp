@@ -2,6 +2,12 @@
 
 #include <string.h>
 
+static bool confirmPermitted(const OtaRollbackState &state, unsigned long uptimeMs)
+{
+    return state.confirmReady && state.serverReached && uptimeMs >= OTA_ROLLBACK_BOOT_OK_MS &&
+           (state.healthCheck == nullptr || state.healthCheck(state.healthCtx));
+}
+
 OtaRollbackResult fng_ota_rollback_decide(const char *runningVersion,
                                                const OtaRollbackState &state,
                                                unsigned long uptimeMs,
@@ -29,8 +35,7 @@ OtaRollbackResult fng_ota_rollback_decide(const char *runningVersion,
             r.action = state.rollbackPossible ? OTA_RB_REVERT : OTA_RB_REPORT_CONFIRM_TIMEOUT;
             return r;
         }
-        if (state.confirmReady && uptimeMs >= OTA_ROLLBACK_BOOT_OK_MS &&
-            (state.healthCheck == nullptr || state.healthCheck(state.healthCtx)))
+        if (confirmPermitted(state, uptimeMs))
         {
             r.action = OTA_RB_MARK_VALID;
             r.setLastOk = true;
@@ -66,8 +71,7 @@ OtaRollbackResult fng_ota_rollback_decide(const char *runningVersion,
         return r;
     }
 
-    if (state.confirmReady && uptimeMs >= OTA_ROLLBACK_BOOT_OK_MS &&
-        (state.healthCheck == nullptr || state.healthCheck(state.healthCtx)))
+    if (confirmPermitted(state, uptimeMs))
     {
         r.action = OTA_RB_MARK_VALID;
         r.clearPending = true;

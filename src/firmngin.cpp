@@ -2225,6 +2225,7 @@ void Firmngin::_otaRollbackLoop()
     st.healthCtx = _otaHealthCtx;
     st.imagePendingVerify = _otaImagePendingVerify;
     st.confirmReady = _securityReady && _networkReady();
+    st.serverReached = _mqttServerReached.load();
     if (uptimeMs >= FIRMNGIN_OTA_CONFIRM_TIMEOUT_MS)
         st.rollbackPossible = esp_ota_check_rollback_is_possible();
 
