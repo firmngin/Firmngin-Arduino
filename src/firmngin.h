@@ -19,6 +19,7 @@
 #include "json.h"
 #include "ota_rollback.h"
 #include "ota_progress.h"
+#include "ota_status.h"
 #include "firmngin_health.h"
 #include "audio_stream_protocol.h"
 #include "firmngin_i2s.h"
@@ -1395,6 +1396,8 @@ private:
     unsigned long _otaBootStartMs = 0;
     String _otaBootReportStatus;
     String _otaBootReportMessage;
+    String _otaBootReportCode;
+    bool _otaBootPendingReported = false;
     OtaHealthCheck _otaHealthCheck = nullptr;
     void *_otaHealthCtx = nullptr;
     unsigned long _otaHealthCheckMs = 0;
@@ -1601,7 +1604,8 @@ private:
     // a reconnect would report history as the present (device health).
     bool _publishPayload(const char *path, const char *payload, bool retained, bool queueable);
     bool publishOTAStatus(const char *status, const char *message,
-                          const char *artifactId = nullptr, int progressOverride = -1);
+                          const char *artifactId = nullptr, int progressOverride = -1,
+                          const char *failureCode = nullptr);
     const char *_activeServiceCACert() const;
     int normalizeOTAProgress(const char *status, const char *message);
 

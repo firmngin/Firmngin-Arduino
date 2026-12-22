@@ -2,8 +2,79 @@
 #include "hmac.h"
 #include "http_response.h"
 #include "ota_manifest.h"
+#include "ota_status.h"
 #include "ota_transfer.h"
 #include <new>
+#if defined(ESP_PLATFORM)
+#include <esp_chip_info.h>
+#include <esp_idf_version.h>
+#include <esp_ota_ops.h>
+#if defined(__has_include)
+#if __has_include(<esp_bootloader_desc.h>)
+#include <esp_bootloader_desc.h>
+#define FNG_OTA_HAS_BOOTLOADER_DESC 1
+#endif
+#endif
+#endif
+#ifndef FNG_OTA_HAS_BOOTLOADER_DESC
+#define FNG_OTA_HAS_BOOTLOADER_DESC 0
+#endif
+
+namespace
+{
+#if defined(ESP_PLATFORM)
+const char *otaChipModelName(esp_chip_model_t model)
+{
+    // Enum values are the ABI-stable esp_chip_model_t esptool ids.
+    switch (static_cast<int>(model))
+    {
+    case 1: return "ESP32";
+    case 2: return "ESP32-S2";
+    case 5: return "ESP32-C3";
+    case 6: return "ESP32-H2";
+    case 9: return "ESP32-S3";
+    case 12: return "ESP32-C2";
+    case 13: return "ESP32-C6";
+    case 16: return "ESP32-H2";
+    case 18: return "ESP32-P4";
+    case 20: return "ESP32-C61";
+    case 23: return "ESP32-C5";
+    case 25: return "ESP32-H21";
+    case 28: return "ESP32-H4";
+    case 999: return "POSIX";
+    default: return "ESP32";
+    }
+}
+
+void otaCollectInventory(char *slot, size_t slotCap, char *hardware, size_t hardwareCap,
+                         char *bootloader, size_t bootloaderCap)
+{
+    slot[0] = hardware[0] = bootloader[0] = '\0';
+    const esp_partition_t *running = esp_ota_get_running_partition();
+    if (running != nullptr && running->label != nullptr)
+        fng_ota_copy_bounded(slot, slotCap, running->label);
+    esp_chip_info_t info;
+    memset(&info, 0, sizeof(info));
+    esp_chip_info(&info);
+    snprintf(hardware, hardwareCap, "%s rev%u", otaChipModelName(info.model),
+             static_cast<unsigned>(info.revision));
+#if FNG_OTA_HAS_BOOTLOADER_DESC
+    esp_bootloader_desc_t desc;
+    memset(&desc, 0, sizeof(desc));
+    if (esp_ota_get_bootloader_description(nullptr, &desc) == ESP_OK && desc.idf_ver[0] != '\0')
+    {
+        char idf[sizeof(desc.idf_ver) + 1];
+        memcpy(idf, desc.idf_ver, sizeof(desc.idf_ver));
+        idf[sizeof(desc.idf_ver)] = '\0';
+        fng_ota_copy_bounded(bootloader, bootloaderCap, idf);
+        return;
+    }
+#endif
+    snprintf(bootloader, bootloaderCap, "IDF %d.%d.%d", ESP_IDF_VERSION_MAJOR,
+             ESP_IDF_VERSION_MINOR, ESP_IDF_VERSION_PATCH);
+}
+#endif
+}
 
 void Firmngin::setOTABaseURL(const char *baseURL)
 {
@@ -90,7 +161,8 @@ bool Firmngin::otaHTTPGet(const char *path, const char *queryParams, String &res
     auto client = esp_http_client_init(&config);
     if (!client)
     {
-        publishOTAStatus("failed", "Manifest HTTP client initialization failed");
+        publishOTAStatus("failed", "Manifest HTTP client initialization failed", nullptr, -1,
+                         FNG_OTA_CODE_HTTP_ERROR);
         return false;
     }
     const unsigned long timestamp = time(nullptr);
@@ -115,7 +187,8 @@ bool Firmngin::otaHTTPGet(const char *path, const char *queryParams, String &res
     }
     esp_http_client_cleanup(client);
     if (!ok)
-        publishOTAStatus("failed", "Manifest request failed or response incomplete/too large");
+        publishOTAStatus("failed", "Manifest request failed or response incomplete/too large", nullptr,
+                         -1, FNG_OTA_CODE_HTTP_ERROR);
     return ok;
 }
 
@@ -127,7 +200,8 @@ bool Firmngin::checkOTA()
         return false;
     if (!fng_ota_public_key_valid(_otaFirmwarePublicKey))
     {
-        publishOTAStatus("failed", "OTA publisher verification key is missing or invalid");
+        publishOTAStatus("failed", "OTA publisher verification key is missing or invalid", nullptr, -1,
+                         FNG_OTA_CODE_KEY_UNTRUSTED);
         return false;
     }
     String path;
@@ -145,7 +219,8 @@ bool Firmngin::checkOTA()
     const auto v2Result = fng_parse_ota_manifest_v2(body, v2);
     if (v2Result == FirmnginOtaManifestV2Parse::Invalid)
     {
-        publishOTAStatus("failed", FNG_OTA_ERR_MANIFEST_INVALID);
+        publishOTAStatus("failed", FNG_OTA_ERR_MANIFEST_INVALID, nullptr, -1,
+                         FNG_OTA_CODE_HASH_MISMATCH);
         return false;
     }
     if (v2Result == FirmnginOtaManifestV2Parse::Parsed)
@@ -157,7 +232,8 @@ bool Firmngin::checkOTA()
             _otaSecurityVersion, fng_ota_verify_manifest_signature, manifest);
         if (verification != nullptr)
         {
-            publishOTAStatus("failed", verification);
+            const char *code = fng_ota_failure_code_for_verification(verification);
+            publishOTAStatus("failed", verification, nullptr, -1, code[0] != '\0' ? code : nullptr);
             return false;
         }
     }
@@ -208,20 +284,25 @@ bool Firmngin::performOTA()
         return false;
     }
     const char *failure = nullptr;
+    const char *failureCode = nullptr;
     const char *ca = _activeServiceCACert();
     if (!fng_startsWith(_otaBaseUrl, "https://")) failure = "OTA requires HTTPS";
     else if (!fng_ota_public_key_valid(_otaFirmwarePublicKey))
+    {
         failure = "OTA publisher verification key is missing or invalid";
+        failureCode = FNG_OTA_CODE_KEY_UNTRUSTED;
+    }
     else if (_otaRollbackPending) failure = "Previous OTA boot confirmation is still pending";
     else failure = fng_http_security_error(_insecure, ca != nullptr, fng_http_insecure_supported());
     if (failure != nullptr)
     {
-        publishOTAStatus("failed", failure);
+        publishOTAStatus("failed", failure, nullptr, -1, failureCode);
         return false;
     }
     if (!_clearOtaBootReport())
     {
-        publishOTAStatus("failed", "Previous OTA boot report could not be cleared");
+        publishOTAStatus("failed", "Previous OTA boot report could not be cleared", nullptr, -1,
+                         FNG_OTA_CODE_FLASH_WRITE);
         return false;
     }
     FirmnginOtaRequest request;
@@ -280,7 +361,8 @@ void Firmngin::_processOTA()
         {
             _otaAsyncState = event.kind == FirmnginOtaEvent::Failed ? OTA_ASYNC_FAILED : OTA_ASYNC_IDLE;
             _otaFirmwareID = "";
-            publishOTAStatus(event.status, event.message, event.firmwareId);
+            publishOTAStatus(event.status, event.message, event.firmwareId, -1,
+                             event.failureCode[0] != '\0' ? event.failureCode : nullptr);
             return; // A callback may start a new transfer; do not touch it here.
         }
         _otaAsyncState = OTA_ASYNC_INSTALLING;
@@ -289,7 +371,8 @@ void Firmngin::_processOTA()
         if (!candidatePartition)
         {
             _otaCleanup();
-            publishOTAStatus("failed", "OTA target partition is unavailable");
+            publishOTAStatus("failed", "OTA target partition is unavailable", nullptr, -1,
+                             FNG_OTA_CODE_NO_SPACE);
             _otaFirmwareID = "";
             return;
         }
@@ -316,7 +399,8 @@ void Firmngin::_processOTA()
             _otaBootFirmwareID = previousBootFirmwareID;
             _otaSecurityVersion = previousSecurityVersion;
             _otaCleanup();
-            publishOTAStatus("failed", "Rollback state could not be saved");
+            publishOTAStatus("failed", "Rollback state could not be saved", nullptr, -1,
+                             FNG_OTA_CODE_FLASH_WRITE);
             _otaFirmwareID = "";
             return;
         }
@@ -330,7 +414,8 @@ void Firmngin::_processOTA()
             if (!_persistOtaRollbackState())
                 _Debug("OTA rollback: failed to restore state after boot partition error");
             _otaCleanup();
-            publishOTAStatus("failed", "OTA target partition is unavailable");
+            publishOTAStatus("failed", "OTA target partition is unavailable", nullptr, -1,
+                             FNG_OTA_CODE_NO_SPACE);
             _otaFirmwareID = "";
             return;
         }
@@ -357,24 +442,45 @@ int Firmngin::normalizeOTAProgress(const char *status, const char *message)
 }
 
 bool Firmngin::publishOTAStatus(const char *status, const char *message,
-                                const char *artifactId, int progressOverride)
+                                const char *artifactId, int progressOverride,
+                                const char *failureCode)
 {
     // Snapshot before calling application code: callbacks may start another OTA.
     const String firmwareId = artifactId != nullptr ? artifactId : _otaFirmwareID;
-    if (_debug) _Debug(String("OTA status: ") + status + " - " + message);
+    const char *statusText = status != nullptr ? status : "";
+    const char *messageText = message != nullptr ? message : "";
+    if (_debug) _Debug(String("OTA status: ") + statusText + " - " + messageText);
     if (_otaCallback) _otaCallback(status, message);
     for (const auto &callback : _otaCallbacks)
         if (callback) callback(status, message);
-    char buffer[512], progress[8], detail[128];
+    char buffer[1024], progress[8], detail[128], code[24];
+    char slot[FNG_OTA_SLOT_MAX + 1] = "", hardware[FNG_OTA_HW_REVISION_MAX + 1] = "";
+    char bootloader[FNG_OTA_BOOTLOADER_MAX + 1] = "";
+    char confirmed[FNG_OTA_CONFIRMED_VERSION_MAX + 1] = "";
+#if defined(ESP_PLATFORM)
+    otaCollectInventory(slot, sizeof(slot), hardware, sizeof(hardware), bootloader, sizeof(bootloader));
+    fng_ota_copy_bounded(confirmed, sizeof(confirmed),
+                         fng_ota_confirmed_version(_otaLastOkVersion.c_str(), _firmwareVersion.c_str(),
+                                                   _otaRollbackPending));
+#endif
     fng_json::ArrayBuilder builder(buffer, sizeof(buffer));
     builder.reset();
-    builder.add("ots", status);
+    builder.add("ots", statusText);
     const int percent = progressOverride >= 0 ? progressOverride :
-        (status && strcmp(status, "downloading") == 0 ? 0 : normalizeOTAProgress(status, message));
+        (strcmp(statusText, "downloading") == 0 ? 0 : normalizeOTAProgress(statusText, messageText));
     snprintf(progress, sizeof(progress), "%d", percent);
     builder.add("otp", progress);
     if (firmwareId.length()) builder.add("ofd", firmwareId.c_str());
-    snprintf(detail, sizeof(detail), "%s", message != nullptr ? message : "");
+    if (failureCode != nullptr && failureCode[0] != '\0')
+    {
+        fng_ota_copy_bounded(code, sizeof(code), failureCode);
+        builder.add("otc", code);
+    }
+    if (slot[0] != '\0') builder.add("oslot", slot);
+    if (hardware[0] != '\0') builder.add("ohw", hardware);
+    if (bootloader[0] != '\0') builder.add("obl", bootloader);
+    if (confirmed[0] != '\0') builder.add("oconf", confirmed);
+    snprintf(detail, sizeof(detail), "%s", messageText);
     builder.add("ota_message", detail);
     return updateEntities(builder.build());
 }

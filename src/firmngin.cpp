@@ -1848,10 +1848,14 @@ void Firmngin::_otaRollbackSetup()
     // completion while the candidate is still pending confirmation.
     _otaBootReportStatus = _otaPrefs.getString("boot_report", "");
     _otaBootReportMessage = _otaPrefs.getString("boot_message", "");
-    if (_otaRollbackPending && _otaBootReportStatus == "completed")
+    _otaBootReportCode = _otaPrefs.getString("boot_code", "");
+    _otaBootPendingReported = false;
+    if (_otaRollbackPending &&
+        (_otaBootReportStatus == "completed" || _otaBootReportStatus == "confirmed"))
     {
         _otaBootReportStatus = "";
         _otaBootReportMessage = "";
+        _otaBootReportCode = "";
     }
     if (!_otaRollbackPending && _otaLastOkVersion.length() == 0 && _firmwareVersion.length() > 0)
         _otaLastOkVersion = _firmwareVersion;
@@ -1875,10 +1879,12 @@ void Firmngin::_otaRollbackSetup()
     case OTA_RB_REPORT_ROLLED_BACK:
         _otaBootReportStatus = "rolled_back";
         _otaBootReportMessage = "Reverted to " + _firmwareVersion;
+        _otaBootReportCode = FNG_OTA_CODE_ROLLED_BACK;
         break;
     case OTA_RB_REPORT_BOOT_FAILED:
         _otaBootReportStatus = "boot_failed";
         _otaBootReportMessage = "Firmware failed to boot " + String(OTA_ROLLBACK_MAX_BOOTS) + " times";
+        _otaBootReportCode = FNG_OTA_CODE_BOOT_TIMEOUT;
         break;
     default:
         break;
@@ -1911,6 +1917,15 @@ bool Firmngin::_persistOtaBootReport()
     // Write the status last; it is the commit marker for a complete report.
     if (_otaPrefs.putString("boot_message", _otaBootReportMessage) == 0)
         return false;
+    if (_otaBootReportCode.length() > 0)
+    {
+        if (_otaPrefs.putString("boot_code", _otaBootReportCode) == 0)
+            return false;
+    }
+    else if (_otaPrefs.isKey("boot_code") && !_otaPrefs.remove("boot_code"))
+    {
+        return false;
+    }
     return _otaPrefs.putString("boot_report", _otaBootReportStatus) > 0;
 #else
     return true;
@@ -1925,6 +1940,7 @@ bool Firmngin::_clearOtaBootReport()
 #endif
     _otaBootReportStatus = "";
     _otaBootReportMessage = "";
+    _otaBootReportCode = "";
     _otaRollbackReportPublished = false;
     _otaBootReportRetryMs = 0;
     return true;
@@ -1949,7 +1965,13 @@ void Firmngin::_otaRollbackLoop()
             _otaBootReportRetryMs = fng_now_ms();
             const String activeFirmwareID = _otaFirmwareID;
             _otaFirmwareID = _otaBootFirmwareID;
-            _otaRollbackReportPublished = publishOTAStatus(_otaBootReportStatus.c_str(), _otaBootReportMessage.c_str());
+            const char *bootCode = _otaBootReportCode.length() > 0 ? _otaBootReportCode.c_str() : nullptr;
+            if (bootCode == nullptr && _otaBootReportStatus == "rolled_back")
+                bootCode = FNG_OTA_CODE_ROLLED_BACK;
+            else if (bootCode == nullptr && _otaBootReportStatus == "boot_failed")
+                bootCode = FNG_OTA_CODE_BOOT_TIMEOUT;
+            _otaRollbackReportPublished = publishOTAStatus(_otaBootReportStatus.c_str(), _otaBootReportMessage.c_str(),
+                                                           nullptr, -1, bootCode);
             _otaFirmwareID = activeFirmwareID;
         }
         else if (_otaRollbackReportPublished && _mqtt != nullptr &&
@@ -1957,6 +1979,17 @@ void Firmngin::_otaRollbackLoop()
         {
             _clearOtaBootReport();
         }
+    }
+
+    // Announce the pending candidate once per boot, before the grace-period
+    // confirmation; the server needs the attempt even if the device resets.
+    if (_otaRollbackPending && !_otaBootPendingReported && _otaBootReportStatus.length() == 0 &&
+        _mqttIsConnected())
+    {
+        _otaBootPendingReported = true;
+        const char *artifactId = _otaBootFirmwareID.length() > 0 ? _otaBootFirmwareID.c_str() : nullptr;
+        if (!publishOTAStatus("boot_pending", "Firmware boot pending confirmation", artifactId))
+            _Debug("OTA rollback: boot_pending report failed");
     }
 
     // Mark the running firmware valid once it has been stable for the grace period.
@@ -1987,6 +2020,7 @@ void Firmngin::_otaRollbackLoop()
             {
                 _otaBootReportStatus = "failed";
                 _otaBootReportMessage = "Firmware boot confirmation failed";
+                _otaBootReportCode = FNG_OTA_CODE_HEALTH_CHECK_FAILED;
                 _otaRollbackReportPublished = false;
                 _otaBootReportRetryMs = 0;
                 _persistOtaBootReport();
@@ -1994,14 +2028,16 @@ void Firmngin::_otaRollbackLoop()
                 return;
             }
 #endif
-            _otaBootReportStatus = "completed";
+            _otaBootReportStatus = "confirmed";
             _otaBootReportMessage = "Firmware boot confirmed";
+            _otaBootReportCode = "";
             _otaRollbackReportPublished = false;
             _otaBootReportRetryMs = 0;
             if (!_persistOtaBootReport())
             {
                 _otaBootReportStatus = "failed";
                 _otaBootReportMessage = "Boot confirmation report could not be saved";
+                _otaBootReportCode = FNG_OTA_CODE_FLASH_WRITE;
                 _persistOtaBootReport();
                 _Debug("OTA rollback: failed to persist boot confirmation report");
                 return;
@@ -2013,6 +2049,7 @@ void Firmngin::_otaRollbackLoop()
             {
                 _otaBootReportStatus = "failed";
                 _otaBootReportMessage = "Rollback state could not be saved";
+                _otaBootReportCode = FNG_OTA_CODE_FLASH_WRITE;
                 _persistOtaBootReport();
                 _Debug("OTA rollback: failed to persist confirmed firmware state");
                 return;

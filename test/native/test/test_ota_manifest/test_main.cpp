@@ -128,12 +128,17 @@ struct ReportStore
 {
     bool report = false;
     bool message = false;
+    bool code = false;
     bool failErase = false;
     int erases = 0;
 
     bool isKey(const char *key) const
     {
-        return strcmp(key, "boot_report") == 0 ? report : message;
+        if (strcmp(key, "boot_report") == 0)
+            return report;
+        if (strcmp(key, "boot_message") == 0)
+            return message;
+        return strcmp(key, "boot_code") == 0 ? code : false;
     }
 
     bool remove(const char *key)
@@ -141,7 +146,12 @@ struct ReportStore
         ++erases;
         if (failErase || !isKey(key))
             return false; // Match Arduino Preferences, not the permissive IDF shim.
-        (strcmp(key, "boot_report") == 0 ? report : message) = false;
+        if (strcmp(key, "boot_report") == 0)
+            report = false;
+        else if (strcmp(key, "boot_message") == 0)
+            message = false;
+        else
+            code = false;
         return true;
     }
 };
@@ -175,6 +185,17 @@ void test_boot_report_erase_errors_are_not_ignored()
     TEST_ASSERT_TRUE(fng_clear_ota_boot_report(store));
     TEST_ASSERT_FALSE(store.report);
     TEST_ASSERT_FALSE(store.message);
+}
+
+void test_boot_report_clears_failure_code()
+{
+    ReportStore store;
+    store.report = store.message = store.code = true;
+    TEST_ASSERT_TRUE(fng_clear_ota_boot_report(store));
+    TEST_ASSERT_FALSE(store.report);
+    TEST_ASSERT_FALSE(store.message);
+    TEST_ASSERT_FALSE(store.code);
+    TEST_ASSERT_EQUAL_INT(3, store.erases);
 }
 
 void test_stall_failure_allows_a_new_download_but_busy_states_do_not()
@@ -716,6 +737,7 @@ int main()
     RUN_TEST(test_missing_boot_report_needs_no_erase);
     RUN_TEST(test_partial_boot_report_clears_and_can_be_cleared_again);
     RUN_TEST(test_boot_report_erase_errors_are_not_ignored);
+    RUN_TEST(test_boot_report_clears_failure_code);
     RUN_TEST(test_stall_failure_allows_a_new_download_but_busy_states_do_not);
     RUN_TEST(test_signature_headers_match_any_http_case);
     RUN_TEST(test_manifest_parser_clears_old_artifacts_on_invalid_or_no_update);

@@ -48,7 +48,8 @@ template <typename Store>
 bool fng_clear_ota_boot_report(Store &store)
 {
     return (!store.isKey("boot_report") || store.remove("boot_report")) &&
-           (!store.isKey("boot_message") || store.remove("boot_message"));
+           (!store.isKey("boot_message") || store.remove("boot_message")) &&
+           (!store.isKey("boot_code") || store.remove("boot_code"));
 }
 
 #endif // FNG_OTA_ROLLBACK_H

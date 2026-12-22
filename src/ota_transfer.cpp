@@ -1,5 +1,6 @@
 #include "ota_transfer.h"
 #include "hmac.h"
+#include "ota_status.h"
 #include "http_response.h"
 #include <esp_http_client.h>
 #include <mbedtls/base64.h>
@@ -258,7 +259,8 @@ bool FirmnginOtaTransfer::poll(FirmnginOtaEvent &event)
 }
 
 bool FirmnginOtaTransfer::send(FirmnginOtaEvent::Kind kind, const char *status,
-                              const char *message, OTAAsyncState state, int progress)
+                              const char *message, OTAAsyncState state, int progress,
+                              const char *failureCode)
 {
     FirmnginOtaEvent event;
     event.kind = kind;
@@ -268,6 +270,8 @@ bool FirmnginOtaTransfer::send(FirmnginOtaEvent::Kind kind, const char *status,
     event.securityVersion = acceptedSecurityVersion_;
     snprintf(event.status, sizeof(event.status), "%s", status);
     snprintf(event.message, sizeof(event.message), "%s", message);
+    snprintf(event.failureCode, sizeof(event.failureCode), "%s",
+             failureCode != nullptr ? failureCode : "");
     snprintf(event.firmwareId, sizeof(event.firmwareId), "%s", request_.firmware.id.c_str());
     while (!cancelled_)
         if (xQueueSend(events_, &event, pdMS_TO_TICKS(50)) == pdTRUE) return true;
@@ -285,7 +289,8 @@ void FirmnginOtaTransfer::task(void *context)
                       transfer.noUpdate_ ? "No update available" : "Firmware verified",
                       OTA_ASYNC_INSTALLING);
     else
-        transfer.send(FirmnginOtaEvent::Failed, "failed", transfer.error_.c_str(), OTA_ASYNC_FAILED);
+        transfer.send(FirmnginOtaEvent::Failed, "failed", transfer.error_.c_str(), OTA_ASYNC_FAILED,
+                      -1, transfer.errorCode_);
     xSemaphoreGive(transfer.done_);
     vTaskDelete(nullptr); // Do not access transfer after giving done_: its owner may now delete it.
 }
@@ -304,7 +309,15 @@ bool FirmnginOtaTransfer::execute()
         (request_.clientAuth && (request_.clientCert.length() == 0 || request_.privateKey.length() == 0)) ||
         !publisher.ok)
     {
-        error_ = securityError != nullptr ? securityError : "OTA credential snapshot is incomplete or invalid";
+        if (securityError != nullptr)
+            error_ = securityError;
+        else if (!publisher.ok)
+        {
+            error_ = "OTA publisher verification key is missing or invalid";
+            errorCode_ = FNG_OTA_CODE_KEY_UNTRUSTED;
+        }
+        else
+            error_ = "OTA credential snapshot is incomplete or invalid";
         return false;
     }
     if (request_.firmware.id.length() == 0)
@@ -318,7 +331,11 @@ bool FirmnginOtaTransfer::execute()
             return false;
         }
         HttpClient manifest;
-        if (!openRequest(manifest, request_, path, nullptr, error_)) return false;
+        if (!openRequest(manifest, request_, path, nullptr, error_))
+        {
+            errorCode_ = FNG_OTA_CODE_HTTP_ERROR;
+            return false;
+        }
         String body;
         const auto result = fng_read_http_body(
             [this, &manifest](char *data, size_t size) {
@@ -328,6 +345,7 @@ bool FirmnginOtaTransfer::execute()
         if (result != FirmnginHttpBodyResult::Complete)
         {
             error_ = "Manifest response is incomplete or too large";
+            errorCode_ = FNG_OTA_CODE_HTTP_ERROR;
             return false;
         }
         FirmnginOtaManifestV2 v2;
@@ -335,6 +353,7 @@ bool FirmnginOtaTransfer::execute()
         if (v2result == FirmnginOtaManifestV2Parse::Invalid)
         {
             error_ = FNG_OTA_ERR_MANIFEST_INVALID;
+            errorCode_ = FNG_OTA_CODE_HASH_MISMATCH;
             return false;
         }
         if (v2result == FirmnginOtaManifestV2Parse::Parsed)
@@ -357,6 +376,8 @@ bool FirmnginOtaTransfer::execute()
             if (verification != nullptr)
             {
                 error_ = verification;
+                const char *code = fng_ota_failure_code_for_verification(verification);
+                errorCode_ = code[0] != '\0' ? code : nullptr;
                 return false;
             }
             const char *resolvedPem = fng_ota_find_trusted_key(trusted, trustedCount,
@@ -364,6 +385,7 @@ bool FirmnginOtaTransfer::execute()
             if (resolvedPem == nullptr || !publisher.reset(String(resolvedPem)))
             {
                 error_ = FNG_OTA_ERR_MANIFEST_SIGNATURE_INVALID;
+                errorCode_ = FNG_OTA_CODE_SIGNATURE_INVALID;
                 return false;
             }
             acceptedSecurityVersion_ = request_.firmware.securityVersion;
@@ -389,41 +411,50 @@ bool FirmnginOtaTransfer::execute()
     if (!isValidFirmwareID(request_.firmware.id.c_str()) || !isValidOTAHash(request_.firmware.sha256))
     {
         error_ = "Invalid OTA firmware ID or SHA256";
+        errorCode_ = FNG_OTA_CODE_HASH_MISMATCH;
         return false;
     }
     send(FirmnginOtaEvent::Status, "downloading", "Starting firmware download", OTA_ASYNC_DOWNLOADING, 0);
     SignatureHeaders headers;
     HttpClient http;
     if (!openRequest(http, request_, String("/firmware/") + request_.firmware.id + "/download", &headers, error_))
+    {
+        errorCode_ = FNG_OTA_CODE_HTTP_ERROR;
         return false;
+    }
     const int64_t size = esp_http_client_get_content_length(http.handle);
     if (request_.firmware.size > 0 &&
         (size <= 0 || static_cast<uint64_t>(size) != request_.firmware.size))
     {
         error_ = "OTA_MANIFEST_INVALID: Firmware size does not match manifest";
+        errorCode_ = FNG_OTA_CODE_HASH_MISMATCH;
         return false;
     }
     const esp_partition_t *partition = esp_ota_get_next_update_partition(nullptr);
     if (!partition || size <= 0 || static_cast<uint64_t>(size) > partition->size)
     {
         error_ = "Firmware size or partition is invalid";
+        errorCode_ = FNG_OTA_CODE_NO_SPACE;
         return false;
     }
     if (headers.invalid || headers.signature.length() == 0)
     {
         error_ = "Firmware publisher signature is missing or invalid";
+        errorCode_ = FNG_OTA_CODE_SIGNATURE_INVALID;
         return false;
     }
     if (headers.sha256.length() != 0 &&
         (headers.sha256.length() != 64 || !fng_equalsIgnoreCase(headers.sha256, request_.firmware.sha256)))
     {
         error_ = "OTA_MANIFEST_INVALID: Firmware SHA256 header does not match manifest";
+        errorCode_ = FNG_OTA_CODE_HASH_MISMATCH;
         return false;
     }
     if (headers.keyHash.length() && (!isValidOTAHash(headers.keyHash) ||
         !fng_equalsIgnoreCase(publicKeyHash(publisher.ctx), headers.keyHash)))
     {
         error_ = "OTA_PUBLISHER_KEY_MISMATCH: Device publisher key differs from server";
+        errorCode_ = FNG_OTA_CODE_KEY_UNTRUSTED;
         return false;
     }
     Sha256 hash;
@@ -437,6 +468,7 @@ bool FirmnginOtaTransfer::execute()
     if (esp_ota_begin(partition, OTA_WITH_SEQUENTIAL_WRITES, &flash.handle) != ESP_OK)
     {
         error_ = "OTA partition initialization failed";
+        errorCode_ = FNG_OTA_CODE_FLASH_WRITE;
         return false;
     }
     esp_http_client_set_timeout_ms(http.handle, 250);
@@ -457,11 +489,15 @@ bool FirmnginOtaTransfer::execute()
             if (count < 0 && count != -ESP_ERR_HTTP_EAGAIN)
             {
                 error_ = "Firmware read failed";
+                errorCode_ = FNG_OTA_CODE_HTTP_ERROR;
                 return false;
             }
-            if (esp_http_client_is_complete_data_received(http.handle) || otaStallExceeded(fng_now_ms(), lastByte, 15000UL))
+            const bool complete = esp_http_client_is_complete_data_received(http.handle);
+            const bool stalled = otaStallExceeded(fng_now_ms(), lastByte, 15000UL);
+            if (complete || stalled)
             {
                 error_ = "Firmware download incomplete or stalled";
+                errorCode_ = (stalled && !complete) ? FNG_OTA_CODE_TIMEOUT : FNG_OTA_CODE_HTTP_ERROR;
                 return false;
             }
             vTaskDelay(pdMS_TO_TICKS(10));
@@ -471,6 +507,7 @@ bool FirmnginOtaTransfer::execute()
             mbedtls_md_update(&hash.context, buffer, count) != 0)
         {
             error_ = "Firmware write or hash update failed";
+            errorCode_ = FNG_OTA_CODE_FLASH_WRITE;
             return false;
         }
         received += count;
@@ -485,6 +522,7 @@ bool FirmnginOtaTransfer::execute()
     if (cancelled_ || !esp_http_client_is_complete_data_received(http.handle))
     {
         error_ = "Firmware download incomplete or cancelled";
+        errorCode_ = cancelled_ ? nullptr : FNG_OTA_CODE_HTTP_ERROR;
         return false;
     }
     send(FirmnginOtaEvent::Status, "downloading", "Verifying firmware", OTA_ASYNC_VERIFYING, 100);
@@ -499,17 +537,20 @@ bool FirmnginOtaTransfer::execute()
     if (!fng_equalsIgnoreCase(request_.firmware.sha256, hex))
     {
         error_ = "SHA256 mismatch";
+        errorCode_ = FNG_OTA_CODE_HASH_MISMATCH;
         return false;
     }
     const char *failure = verifySignature(publisher.ctx, digest, headers.signature);
     if (failure != nullptr)
     {
         error_ = failure;
+        errorCode_ = FNG_OTA_CODE_SIGNATURE_INVALID;
         return false;
     }
     if (!flash.finish())
     {
         error_ = "Firmware finalization failed";
+        errorCode_ = FNG_OTA_CODE_FLASH_WRITE;
         return false;
     }
     partition_ = partition;

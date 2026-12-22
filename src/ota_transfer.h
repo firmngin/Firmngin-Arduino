@@ -33,6 +33,7 @@ struct FirmnginOtaEvent
     OTAAsyncState state = OTA_ASYNC_DOWNLOADING;
     char status[16] = {};
     char message[160] = {};
+    char failureCode[24] = {};
     char firmwareId[37] = {};
     uint32_t securityVersion = 0;
     int progress = -1;
@@ -70,13 +71,15 @@ private:
     bool started_ = false;
     TaskHandle_t owner_ = nullptr;
     String error_;
+    const char *errorCode_ = nullptr;
     bool noUpdate_ = false;
     uint32_t acceptedSecurityVersion_ = 0;
     const esp_partition_t *partition_ = nullptr;
     static void task(void *context);
     bool execute();
     bool send(FirmnginOtaEvent::Kind kind, const char *status, const char *message,
-              OTAAsyncState state = OTA_ASYNC_DOWNLOADING, int progress = -1);
+              OTAAsyncState state = OTA_ASYNC_DOWNLOADING, int progress = -1,
+              const char *failureCode = nullptr);
 };
 
 #endif
