@@ -32,6 +32,25 @@ void test_rollback_detected_when_running_is_last_ok()
     TEST_ASSERT_EQUAL_INT(0, r.nextBootCount);
 }
 
+void test_candidate_partition_zero_detects_rollback()
+{
+    OtaRollbackState st = {"1.0.0", true, 2};
+    OtaRollbackResult r = fng_ota_rollback_decide("1.0.1", st, 0, 0);
+    TEST_ASSERT_EQUAL_INT(OTA_RB_REPORT_ROLLED_BACK, r.action);
+    TEST_ASSERT_TRUE(r.clearPending);
+    TEST_ASSERT_FALSE(r.setLastOk);
+    TEST_ASSERT_EQUAL_INT(0, r.nextBootCount);
+}
+
+void test_same_version_in_candidate_partition_is_not_rollback()
+{
+    OtaRollbackState st = {"1.0.0", true, 1};
+    OtaRollbackResult r = fng_ota_rollback_decide("1.0.0", st, 1000, 1);
+    TEST_ASSERT_EQUAL_INT(OTA_RB_NOOP, r.action);
+    TEST_ASSERT_FALSE(r.clearPending);
+    TEST_ASSERT_EQUAL_INT(2, r.nextBootCount);
+}
+
 void test_mark_valid_after_grace_period()
 {
     OtaRollbackState st = {"1.0.0", true, 1};
@@ -134,6 +153,8 @@ int main(int argc, char **argv)
     RUN_TEST(test_no_pending_is_noop);
     RUN_TEST(test_candidate_boot_increments_count);
     RUN_TEST(test_rollback_detected_when_running_is_last_ok);
+    RUN_TEST(test_candidate_partition_zero_detects_rollback);
+    RUN_TEST(test_same_version_in_candidate_partition_is_not_rollback);
     RUN_TEST(test_mark_valid_after_grace_period);
     RUN_TEST(test_boot_failed_at_threshold);
     RUN_TEST(test_boot_failed_fires_once);
