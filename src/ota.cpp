@@ -81,9 +81,13 @@ void Firmngin::setOTABaseURL(const char *baseURL)
     _otaBaseUrl = baseURL != nullptr ? baseURL : "";
 }
 
-void Firmngin::setOTAFirmwarePublicKey(const char *publicKeyPem)
+void Firmngin::setOTAFirmwarePublicKey(const char *publicKeyPem, const char *keyId)
 {
-    _otaFirmwarePublicKey = publicKeyPem != nullptr ? publicKeyPem : "";
+    _otaFirmwareKeyId = keyId != nullptr ? keyId : "";
+    // Fail closed: never trust the PEM under an id the caller did not name.
+    const bool keyIdValid = _otaFirmwareKeyId.length() > 0 &&
+                            _otaFirmwareKeyId.length() <= FNG_OTA_TRUSTED_KEY_ID_MAX;
+    _otaFirmwarePublicKey = keyIdValid && publicKeyPem != nullptr ? publicKeyPem : "";
 }
 
 void Firmngin::setOtaTrustedKeys(const OtaTrustedKey *keys, size_t count)

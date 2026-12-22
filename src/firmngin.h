@@ -1197,8 +1197,11 @@ public:
     bool syncFirmwareInfo();
     void setOTABaseURL(const char *baseURL);
     // Required for OTA; use the public key paired with the backend signer.
-    // Its key id is FIRMNGIN_OTA_KEY_ID (default "default").
-    void setOTAFirmwarePublicKey(const char *publicKeyPem);
+    // keyId must match the backend's active signing key id. Its default expands
+    // in the caller's translation unit, so FIRMNGIN_OTA_KEY_ID from the app's
+    // keys.h is honoured when keys.h is included before firmngin.h ("default"
+    // otherwise). A null, empty or over-long keyId clears the key: OTA is refused.
+    void setOTAFirmwarePublicKey(const char *publicKeyPem, const char *keyId = FIRMNGIN_OTA_KEY_ID);
     // Register extra trusted OTA publisher keys by key_id for key rotation.
     // Copies up to FNG_OTA_MAX_TRUSTED_KEYS - 1 (3) extra keys; the default
     // setOTAFirmwarePublicKey() key always occupies one of the
