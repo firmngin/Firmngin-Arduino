@@ -2767,7 +2767,7 @@ void Firmngin::mqttCallback(char *path, uint8_t *payload, unsigned int length, u
     if (!_e2eeEnabled || _e2eeKeyLen == 0)
     {
         payloadStr.reserve(length);
-        payloadStr.concat(reinterpret_cast<const char *>(payload), length);
+        fng_append(payloadStr, reinterpret_cast<const char *>(payload), length);
     }
     else
     {
@@ -2789,7 +2789,7 @@ void Firmngin::mqttCallback(char *path, uint8_t *payload, unsigned int length, u
         if (decryptE2EE(payload, length, _e2eeKeyBytes, _e2eeKeyLen, plainBuf.get(), plainCapacity, &plainLen))
         {
             payloadStr.reserve(plainLen);
-            payloadStr.concat(reinterpret_cast<const char *>(plainBuf.get()), plainLen);
+            fng_append(payloadStr, reinterpret_cast<const char *>(plainBuf.get()), plainLen);
         }
         else
         {
