@@ -1,22 +1,73 @@
-#ifndef FIRMNGIN_OTA_MANIFEST_H
-#define FIRMNGIN_OTA_MANIFEST_H
+#ifndef FNG_OTA_MANIFEST_H
+#define FNG_OTA_MANIFEST_H
 
 // Pure OTA-manifest validation helpers shared by the ESP build and the native
 // (host) unit tests. No Arduino or IDF headers beyond the compat layer.
 
 #include "fng_compat.h"
+#include <stdint.h>
 #include <string.h>
 #include <strings.h>
 #include "json.h"
+
+// Default key id for setOTAFirmwarePublicKey(). Override at build time to name
+// the key that pairs with the default publisher PEM.
+#if !defined(FIRMNGIN_OTA_KEY_ID)
+#define FIRMNGIN_OTA_KEY_ID "default"
+#endif
+
+// Stable failure prefixes: operators and dashboards key off the first token.
+#define FNG_OTA_ERR_MANIFEST_INVALID "OTA_MANIFEST_INVALID: Manifest fields are missing or invalid"
+#define FNG_OTA_ERR_MANIFEST_KEY_UNKNOWN "OTA_MANIFEST_KEY_UNKNOWN: Manifest signing key is not trusted"
+#define FNG_OTA_ERR_MANIFEST_SIGNATURE_INVALID "OTA_MANIFEST_SIGNATURE_INVALID: Manifest signature is invalid"
+#define FNG_OTA_ERR_MANIFEST_TARGET_MISMATCH "OTA_MANIFEST_TARGET_MISMATCH: Manifest target does not match this device"
+#define FNG_OTA_ERR_SECURITY_VERSION_ROLLBACK "OTA_SECURITY_VERSION_ROLLBACK: Manifest security version is lower than installed"
+
+// Bounded multi-key trust store. The default publisher key
+// (setOTAFirmwarePublicKey / FIRMNGIN_OTA_KEY_ID) always occupies one slot, so
+// at most FNG_OTA_MAX_EXTRA_TRUSTED_KEYS additional keys fit under the total
+// cap of FNG_OTA_MAX_TRUSTED_KEYS (4).
+#define FNG_OTA_MAX_TRUSTED_KEYS 4
+#define FNG_OTA_MAX_EXTRA_TRUSTED_KEYS (FNG_OTA_MAX_TRUSTED_KEYS - 1)
+#define FNG_OTA_TRUSTED_KEY_ID_MAX 64
+#define FNG_OTA_TRUSTED_KEY_PEM_MAX 4096
+
+struct OtaTrustedKey
+{
+    const char *keyId;
+    const char *publicKeyPem;
+};
 
 struct FirmnginOtaManifest
 {
     String id;
     String version;
     String sha256;
+    // v2 signed-manifest fields; empty/zero for a v1 response.
+    String board;
+    String model;
+    String keyId;
+    String minVersion;
+    uint64_t size = 0;
+    uint32_t securityVersion = 0;
+    uint32_t protocol = 0;
+};
+
+struct FirmnginOtaManifestV2
+{
+    FirmnginOtaManifest manifest;
+    String canonical;
+    String signature;
 };
 
 enum class FirmnginOtaManifestResult { Available, UpToDate, Invalid };
+enum class FirmnginOtaManifestV2Parse { NotV2, Parsed, Invalid };
+
+// Signature verification is injected so the ESP build uses mbedtls while the
+// native tests can supply a reference verifier without linking mbedtls.
+typedef bool (*FngOtaManifestSignatureVerifier)(const char *publicKeyPem,
+                                                const String &canonical,
+                                                const String &signatureBase64);
 
 inline bool otaHeaderMatches(const char *key, const char *expected)
 {
@@ -97,11 +148,11 @@ inline bool appendOTAQueryParameter(char *query, size_t capacity, size_t &length
     return true;
 }
 
-inline FirmnginOtaManifestResult firmngin_parse_ota_manifest(const String &body,
+inline FirmnginOtaManifestResult fng_parse_ota_manifest(const String &body,
                                                            FirmnginOtaManifest &out)
 {
     out = FirmnginOtaManifest();
-    firmngin_json::Parser parser(body.c_str(), body.length());
+    fng_json::Parser parser(body.c_str(), body.length());
     char id[64] = {}, version[256] = {}, sha[128] = {};
     const size_t idLength = parser.getString("firmware_id", id, sizeof(id));
     if (idLength == 0)
@@ -123,14 +174,159 @@ inline FirmnginOtaManifestResult firmngin_parse_ota_manifest(const String &body,
     return FirmnginOtaManifestResult::Available;
 }
 
-inline bool firmngin_ota_manifest_path(const String &board, const String &model,
-                                       const String &version, String &path)
+// Parses a bare JSON unsigned integer without the int width/overflow limits
+// of Parser::getInt(); rejects signs, fractions, exponents and >20 digits.
+inline bool fng_ota_parse_bare_uint(const fng_json::Parser &parser, const char *key,
+                                    uint64_t &out)
+{
+    size_t length = 0;
+    const char *raw = parser.getRaw(key, length);
+    if (raw == nullptr || length == 0 || length > 20)
+        return false;
+    uint64_t value = 0;
+    const uint64_t maxValue = ~static_cast<uint64_t>(0);
+    for (size_t i = 0; i < length; ++i)
+    {
+        const char c = raw[i];
+        if (c < '0' || c > '9')
+            return false;
+        const uint64_t digit = static_cast<uint64_t>(c - '0');
+        if (value > (maxValue - digit) / 10)
+            return false;
+        value = value * 10 + digit;
+    }
+    out = value;
+    return true;
+}
+
+inline bool fng_ota_read_manifest_string(const fng_json::Parser &parser, const char *key,
+                                         bool allowEmpty, char *buffer, size_t capacity,
+                                         String &out)
+{
+    if (!parser.has(key) || capacity < 2)
+        return false;
+    size_t rawLength = 0;
+    const char *raw = parser.getRaw(key, rawLength);
+    if (raw == nullptr || rawLength == 0 || raw[0] != '"')
+        return false;
+    const size_t length = parser.getString(key, buffer, capacity);
+    if (length == 0 && !allowEmpty)
+        return false;
+    if (length >= capacity - 1)
+        return false; // Truncated field: too long.
+    out = String(buffer);
+    return true;
+}
+
+// Parses the contract=2 signed-manifest response shape. Returns NotV2 when the
+// response has no v2 fields so callers can fall back to the legacy parser.
+// A response carrying only one of manifest_canonical/signature is Invalid:
+// v2-shaped fields are never accepted without a signature.
+inline FirmnginOtaManifestV2Parse fng_parse_ota_manifest_v2(const String &body,
+                                                            FirmnginOtaManifestV2 &out)
+{
+    out = FirmnginOtaManifestV2();
+    fng_json::Parser parser(body.c_str(), body.length());
+    const bool hasCanonical = parser.has("manifest_canonical");
+    const bool hasSignature = parser.has("signature");
+    if (!hasCanonical && !hasSignature)
+        return FirmnginOtaManifestV2Parse::NotV2;
+    if (!hasCanonical || !hasSignature)
+        return FirmnginOtaManifestV2Parse::Invalid;
+
+    char canonical[1024] = {};
+    char signature[1024] = {};
+    const size_t canonicalLength = parser.getString("manifest_canonical", canonical, sizeof(canonical));
+    const size_t signatureLength = parser.getString("signature", signature, sizeof(signature));
+    if (canonicalLength == 0 || canonicalLength >= sizeof(canonical) - 1 ||
+        signatureLength == 0 || signatureLength >= sizeof(signature) - 1)
+        return FirmnginOtaManifestV2Parse::Invalid;
+
+    fng_json::Parser signedJson(canonical, canonicalLength);
+    char field[256] = {};
+    FirmnginOtaManifest manifest;
+    if (!fng_ota_read_manifest_string(signedJson, "firmware_id", false, field, sizeof(field), manifest.id) ||
+        !isValidFirmwareID(manifest.id.c_str()) ||
+        !fng_ota_read_manifest_string(signedJson, "version", false, field, sizeof(field), manifest.version) ||
+        !fng_ota_read_manifest_string(signedJson, "sha256", false, field, sizeof(field), manifest.sha256) ||
+        !isValidOTAHash(manifest.sha256) ||
+        !fng_ota_read_manifest_string(signedJson, "board", false, field, sizeof(field), manifest.board) ||
+        !fng_ota_read_manifest_string(signedJson, "model", false, field, sizeof(field), manifest.model) ||
+        !fng_ota_read_manifest_string(signedJson, "key_id", false, field, sizeof(field), manifest.keyId) ||
+        !fng_ota_read_manifest_string(signedJson, "min_version", true, field, sizeof(field), manifest.minVersion) ||
+        manifest.keyId.length() > FNG_OTA_TRUSTED_KEY_ID_MAX)
+        return FirmnginOtaManifestV2Parse::Invalid;
+
+    uint64_t protocol = 0, securityVersion = 0, size = 0;
+    if (!fng_ota_parse_bare_uint(signedJson, "protocol", protocol) || protocol != 1 ||
+        !fng_ota_parse_bare_uint(signedJson, "security_version", securityVersion) ||
+        securityVersion == 0 || securityVersion > 0xFFFFFFFFULL ||
+        !fng_ota_parse_bare_uint(signedJson, "size", size) || size == 0)
+        return FirmnginOtaManifestV2Parse::Invalid;
+
+    manifest.protocol = static_cast<uint32_t>(protocol);
+    manifest.securityVersion = static_cast<uint32_t>(securityVersion);
+    manifest.size = size;
+    out.manifest = manifest;
+    out.canonical = canonical;
+    out.signature = signature;
+    return FirmnginOtaManifestV2Parse::Parsed;
+}
+
+inline const char *fng_ota_find_trusted_key(const OtaTrustedKey *keys, size_t count,
+                                            const char *keyId)
+{
+    if (keys == nullptr || keyId == nullptr || keyId[0] == '\0')
+        return nullptr;
+    for (size_t i = 0; i < count; ++i)
+    {
+        if (keys[i].keyId != nullptr && keys[i].publicKeyPem != nullptr &&
+            strcmp(keys[i].keyId, keyId) == 0)
+            return keys[i].publicKeyPem;
+    }
+    return nullptr;
+}
+
+// Checks trust-store membership, target match, anti-rollback and the signature
+// over the exact canonical bytes. Returns nullptr on success and fills `out`;
+// otherwise returns one of the stable FNG_OTA_ERR_* messages.
+inline const char *fng_ota_verify_manifest_v2(const FirmnginOtaManifestV2 &parsed,
+                                              const OtaTrustedKey *trustedKeys, size_t trustedKeyCount,
+                                              const String &board, const String &model,
+                                              uint32_t storedSecurityVersion,
+                                              FngOtaManifestSignatureVerifier verifySignature,
+                                              FirmnginOtaManifest &out)
+{
+    out = FirmnginOtaManifest();
+    const FirmnginOtaManifest &manifest = parsed.manifest;
+    const char *keyPem = fng_ota_find_trusted_key(trustedKeys, trustedKeyCount, manifest.keyId.c_str());
+    if (keyPem == nullptr)
+        return FNG_OTA_ERR_MANIFEST_KEY_UNKNOWN;
+    if (manifest.board != board || manifest.model != model)
+        return FNG_OTA_ERR_MANIFEST_TARGET_MISMATCH;
+    if (manifest.securityVersion < storedSecurityVersion)
+        return FNG_OTA_ERR_SECURITY_VERSION_ROLLBACK;
+    if (verifySignature == nullptr || parsed.canonical.length() == 0 ||
+        parsed.signature.length() == 0 ||
+        !verifySignature(keyPem, parsed.canonical, parsed.signature))
+        return FNG_OTA_ERR_MANIFEST_SIGNATURE_INVALID;
+    out = manifest;
+    return nullptr;
+}
+
+inline bool fng_ota_manifest_path(const String &board, const String &model,
+                                       const String &version, uint32_t securityVersion,
+                                       String &path)
 {
     char query[512] = {};
+    char digits[16] = {};
+    snprintf(digits, sizeof(digits), "%lu", static_cast<unsigned long>(securityVersion));
     size_t length = 0;
     if ((board.length() && !appendOTAQueryParameter(query, sizeof(query), length, "target_board", board)) ||
         (model.length() && !appendOTAQueryParameter(query, sizeof(query), length, "target_model", model)) ||
-        !appendOTAQueryParameter(query, sizeof(query), length, "current_version", version))
+        !appendOTAQueryParameter(query, sizeof(query), length, "current_version", version) ||
+        !appendOTAQueryParameter(query, sizeof(query), length, "contract", String("2")) ||
+        !appendOTAQueryParameter(query, sizeof(query), length, "security_version", String(digits)))
         return false;
     path = String("/manifest?") + query;
     return true;
@@ -143,4 +339,4 @@ inline bool otaStallExceeded(unsigned long nowMs, unsigned long lastByteMs, unsi
     return nowMs - lastByteMs > budgetMs;
 }
 
-#endif // FIRMNGIN_OTA_MANIFEST_H
+#endif // FNG_OTA_MANIFEST_H

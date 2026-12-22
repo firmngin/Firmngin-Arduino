@@ -2,7 +2,7 @@
 
 #include <string.h>
 
-OtaRollbackResult firmngin_ota_rollback_decide(const char *runningVersion,
+OtaRollbackResult fng_ota_rollback_decide(const char *runningVersion,
                                                const OtaRollbackState &state,
                                                unsigned long uptimeMs,
                                                int candidatePartition)
@@ -32,12 +32,14 @@ OtaRollbackResult firmngin_ota_rollback_decide(const char *runningVersion,
     }
 
     // Candidate (new) app boot: count attempts, then mark valid once the app has
-    // been stable for the grace period. Report boot_failed once at the threshold.
+    // been stable for the grace period and the optional health check passes.
+    // Report boot_failed once at the threshold.
     r.nextBootCount = (state.bootCount < OTA_ROLLBACK_MAX_BOOTS)
                           ? state.bootCount + 1
                           : state.bootCount;
 
-    if (uptimeMs >= OTA_ROLLBACK_BOOT_OK_MS)
+    if (uptimeMs >= OTA_ROLLBACK_BOOT_OK_MS &&
+        (state.healthCheck == nullptr || state.healthCheck(state.healthCtx)))
     {
         r.action = OTA_RB_MARK_VALID;
         r.clearPending = true;

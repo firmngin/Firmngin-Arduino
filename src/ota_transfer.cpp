@@ -41,7 +41,7 @@ struct FlashWriter
 };
 struct SignatureHeaders
 {
-    String signature, keyHash;
+    String signature, keyHash, sha256;
     bool invalid = false;
     static esp_err_t event(esp_http_client_event_t *event)
     {
@@ -58,6 +58,11 @@ struct SignatureHeaders
         {
             if (strlen(event->header_value) > 64) headers.invalid = true;
             else headers.keyHash = event->header_value;
+        }
+        else if (otaHeaderMatches(event->header_key, "X-Firmware-Sha256"))
+        {
+            if (strlen(event->header_value) > 64) headers.invalid = true;
+            else headers.sha256 = event->header_value;
         }
         return ESP_OK;
     }
@@ -77,13 +82,32 @@ bool parsePublicKey(const String &pem, mbedtls_pk_context &key)
     return true;
 }
 
-String publicKeyHash(const String &pem)
+// Owns the publisher key parsed for one transfer, so execute() parses it once
+// instead of once per check (validity, key hash, signature).
+struct PublisherKey
 {
-    mbedtls_pk_context key;
-    if (!parsePublicKey(pem, key)) return String();
+    mbedtls_pk_context ctx;
+    bool ok = false;
+    explicit PublisherKey(const String &pem) { ok = parsePublicKey(pem, ctx); }
+    ~PublisherKey() { if (ok) mbedtls_pk_free(&ctx); }
+    bool reset(const String &pem)
+    {
+        if (ok)
+        {
+            mbedtls_pk_free(&ctx);
+            ok = false;
+        }
+        ok = parsePublicKey(pem, ctx);
+        return ok;
+    }
+    PublisherKey(const PublisherKey &) = delete;
+    PublisherKey &operator=(const PublisherKey &) = delete;
+};
+
+String publicKeyHash(mbedtls_pk_context &key)
+{
     std::vector<unsigned char> der(mbedtls_pk_get_len(&key) * 2 + 128);
     const int length = mbedtls_pk_write_pubkey_der(&key, der.data(), der.size());
-    mbedtls_pk_free(&key);
     unsigned char digest[32];
     if (length <= 0 || mbedtls_md(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256),
             der.data() + der.size() - length, length, digest) != 0)
@@ -94,13 +118,10 @@ String publicKeyHash(const String &pem)
     return String(hex);
 }
 
-const char *verifySignature(const String &pem, const uint8_t digest[32], const String &encoded)
+const char *verifySignature(mbedtls_pk_context &key, const uint8_t digest[32], const String &encoded)
 {
     if (encoded.length() == 0 || encoded.length() > 4096)
         return "OTA_SIGNATURE_INVALID: Firmware publisher signature is missing or invalid";
-    mbedtls_pk_context key;
-    if (!parsePublicKey(pem, key))
-        return "OTA_PUBLISHER_KEY_INVALID: Device publisher verification key is invalid";
     const size_t expected = mbedtls_pk_get_len(&key);
     std::vector<unsigned char> signature(expected);
     size_t length = 0;
@@ -114,8 +135,26 @@ const char *verifySignature(const String &pem, const uint8_t digest[32], const S
     else if (mbedtls_pk_verify(&key, MBEDTLS_MD_SHA256, digest, 32,
                               signature.data(), length) != 0)
         failure = "OTA_SIGNATURE_INVALID: Firmware signature verification failed; check device publisher key";
-    mbedtls_pk_free(&key);
     return failure;
+}
+
+// Manifest signature failures all collapse to the stable OTA_MANIFEST_* code:
+// no detailed oracle on which part of the signed metadata was rejected.
+bool verifyManifestSignature(mbedtls_pk_context &key, const uint8_t digest[32], const String &encoded)
+{
+    if (encoded.length() == 0 || encoded.length() > 1024)
+        return false;
+    const size_t expected = mbedtls_pk_get_len(&key);
+    if (expected == 0 || expected > 1024)
+        return false;
+    std::vector<unsigned char> signature(expected);
+    size_t length = 0;
+    if (mbedtls_base64_decode(signature.data(), signature.size(), &length,
+            reinterpret_cast<const unsigned char *>(encoded.c_str()), encoded.length()) != 0 ||
+        length != expected)
+        return false;
+    return mbedtls_pk_verify(&key, MBEDTLS_MD_SHA256, digest, 32,
+                             signature.data(), length) == 0;
 }
 
 bool openRequest(HttpClient &http, const FirmnginOtaRequest &request,
@@ -140,8 +179,8 @@ bool openRequest(HttpClient &http, const FirmnginOtaRequest &request,
     const unsigned long timestamp = time(nullptr);
     char ts[24];
     snprintf(ts, sizeof(ts), "%lu", timestamp);
-    const String message = request.deviceId + "." + ts + ".GET." + path;
-    const String signature = firmngin_hmac_sha256_hex(request.deviceKey.c_str(), message.c_str());
+    const String signature = fng_ota_signature(request.deviceId.c_str(), request.deviceKey.c_str(),
+                                                    path.c_str(), timestamp);
     if (esp_http_client_set_header(http.handle, "X-Device-ID", request.deviceId.c_str()) != ESP_OK ||
         esp_http_client_set_header(http.handle, "X-Device-Timestamp", ts) != ESP_OK ||
         esp_http_client_set_header(http.handle, "X-Device-Signature", signature.c_str()) != ESP_OK ||
@@ -156,7 +195,7 @@ bool openRequest(HttpClient &http, const FirmnginOtaRequest &request,
 }
 }
 
-bool firmngin_ota_public_key_valid(const String &pem)
+bool fng_ota_public_key_valid(const String &pem)
 {
     mbedtls_pk_context key;
     if (!parsePublicKey(pem, key)) return false;
@@ -164,12 +203,38 @@ bool firmngin_ota_public_key_valid(const String &pem)
     return true;
 }
 
+bool fng_ota_verify_manifest_signature(const char *publicKeyPem, const String &canonical,
+                                       const String &signatureBase64)
+{
+    if (publicKeyPem == nullptr || canonical.length() == 0)
+        return false;
+    const String pem(publicKeyPem);
+    PublisherKey key(pem);
+    if (!key.ok)
+        return false;
+    uint8_t digest[32];
+    if (mbedtls_md(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256),
+            reinterpret_cast<const unsigned char *>(canonical.c_str()),
+            canonical.length(), digest) != 0)
+        return false;
+    return verifyManifestSignature(key.ctx, digest, signatureBase64);
+}
+
+String fng_ota_signature(const char *deviceId, const char *deviceKey, const char *path,
+                              unsigned long timestamp)
+{
+    char ts[24];
+    snprintf(ts, sizeof(ts), "%lu", timestamp);
+    const String message = String(deviceId) + "." + ts + ".GET." + path;
+    return fng_hmac_sha256_hex(deviceKey, message.c_str());
+}
+
 FirmnginOtaTransfer::FirmnginOtaTransfer(const FirmnginOtaRequest &request) : request_(request) {}
 
 FirmnginOtaTransfer::~FirmnginOtaTransfer()
 {
     cancelled_ = true;
-    // shortcut: destruction waits for the current SDK I/O call; use an async
+    // LIMITATION: destruction waits for the current SDK I/O call; use an async
     // transport if applications require a bounded shutdown time.
     if (started_) xSemaphoreTake(done_, portMAX_DELAY);
     if (events_) vQueueDelete(events_);
@@ -200,6 +265,7 @@ bool FirmnginOtaTransfer::send(FirmnginOtaEvent::Kind kind, const char *status,
     event.state = state;
     event.progress = progress;
     event.partition = partition_;
+    event.securityVersion = acceptedSecurityVersion_;
     snprintf(event.status, sizeof(event.status), "%s", status);
     snprintf(event.message, sizeof(event.message), "%s", message);
     snprintf(event.firmwareId, sizeof(event.firmwareId), "%s", request_.firmware.id.c_str());
@@ -226,14 +292,17 @@ void FirmnginOtaTransfer::task(void *context)
 
 bool FirmnginOtaTransfer::execute()
 {
+    // Parsed once here and used for the validity check, the key hash and the
+    // signature check below.
+    PublisherKey publisher(request_.publisherKey);
     // Recheck the owned copies before any network I/O (Arduino String copies
     // can fail allocation without throwing).
-    const char *securityError = firmngin_http_security_error(
+    const char *securityError = fng_http_security_error(
         request_.insecure, request_.ca.length() > 0, fng_http_insecure_supported());
     if (securityError != nullptr || !fng_startsWith(request_.baseUrl, "https://") ||
         request_.deviceId.length() == 0 || request_.deviceKey.length() == 0 ||
         (request_.clientAuth && (request_.clientCert.length() == 0 || request_.privateKey.length() == 0)) ||
-        !firmngin_ota_public_key_valid(request_.publisherKey))
+        !publisher.ok)
     {
         error_ = securityError != nullptr ? securityError : "OTA credential snapshot is incomplete or invalid";
         return false;
@@ -242,7 +311,8 @@ bool FirmnginOtaTransfer::execute()
     {
         send(FirmnginOtaEvent::Status, "checking", "Requesting manifest");
         String path;
-        if (!firmngin_ota_manifest_path(request_.board, request_.model, request_.currentVersion, path))
+        if (!fng_ota_manifest_path(request_.board, request_.model, request_.currentVersion,
+                                   request_.securityVersion, path))
         {
             error_ = "OTA manifest query is too long";
             return false;
@@ -250,7 +320,7 @@ bool FirmnginOtaTransfer::execute()
         HttpClient manifest;
         if (!openRequest(manifest, request_, path, nullptr, error_)) return false;
         String body;
-        const auto result = firmngin_read_http_body(
+        const auto result = fng_read_http_body(
             [this, &manifest](char *data, size_t size) {
                 return cancelled_ ? -1 : esp_http_client_read(manifest.handle, data, size);
             },
@@ -260,16 +330,57 @@ bool FirmnginOtaTransfer::execute()
             error_ = "Manifest response is incomplete or too large";
             return false;
         }
-        const auto parsed = firmngin_parse_ota_manifest(body, request_.firmware);
-        if (parsed == FirmnginOtaManifestResult::UpToDate)
+        FirmnginOtaManifestV2 v2;
+        const auto v2result = fng_parse_ota_manifest_v2(body, v2);
+        if (v2result == FirmnginOtaManifestV2Parse::Invalid)
         {
-            noUpdate_ = true;
-            return true;
-        }
-        if (parsed != FirmnginOtaManifestResult::Available)
-        {
-            error_ = "Manifest fields are missing or invalid";
+            error_ = FNG_OTA_ERR_MANIFEST_INVALID;
             return false;
+        }
+        if (v2result == FirmnginOtaManifestV2Parse::Parsed)
+        {
+            OtaTrustedKey trusted[FNG_OTA_MAX_TRUSTED_KEYS];
+            size_t trustedCount = 0;
+            trusted[trustedCount].keyId = request_.publisherKeyId.c_str();
+            trusted[trustedCount].publicKeyPem = request_.publisherKey.c_str();
+            ++trustedCount;
+            for (size_t i = 0; i < request_.trustedKeyCount && trustedCount < FNG_OTA_MAX_TRUSTED_KEYS; ++i)
+            {
+                trusted[trustedCount].keyId = request_.trustedKeyIds[i].c_str();
+                trusted[trustedCount].publicKeyPem = request_.trustedKeyPems[i].c_str();
+                ++trustedCount;
+            }
+            const char *verification = fng_ota_verify_manifest_v2(
+                v2, trusted, trustedCount, request_.board, request_.model,
+                request_.securityVersion, fng_ota_verify_manifest_signature,
+                request_.firmware);
+            if (verification != nullptr)
+            {
+                error_ = verification;
+                return false;
+            }
+            const char *resolvedPem = fng_ota_find_trusted_key(trusted, trustedCount,
+                                                              request_.firmware.keyId.c_str());
+            if (resolvedPem == nullptr || !publisher.reset(String(resolvedPem)))
+            {
+                error_ = FNG_OTA_ERR_MANIFEST_SIGNATURE_INVALID;
+                return false;
+            }
+            acceptedSecurityVersion_ = request_.firmware.securityVersion;
+        }
+        else
+        {
+            const auto parsed = fng_parse_ota_manifest(body, request_.firmware);
+            if (parsed == FirmnginOtaManifestResult::UpToDate)
+            {
+                noUpdate_ = true;
+                return true;
+            }
+            if (parsed != FirmnginOtaManifestResult::Available)
+            {
+                error_ = "Manifest fields are missing or invalid";
+                return false;
+            }
         }
         const String message = String("Update available: ") + request_.firmware.version;
         send(FirmnginOtaEvent::Status, "available", message.c_str());
@@ -286,6 +397,12 @@ bool FirmnginOtaTransfer::execute()
     if (!openRequest(http, request_, String("/firmware/") + request_.firmware.id + "/download", &headers, error_))
         return false;
     const int64_t size = esp_http_client_get_content_length(http.handle);
+    if (request_.firmware.size > 0 &&
+        (size <= 0 || static_cast<uint64_t>(size) != request_.firmware.size))
+    {
+        error_ = "OTA_MANIFEST_INVALID: Firmware size does not match manifest";
+        return false;
+    }
     const esp_partition_t *partition = esp_ota_get_next_update_partition(nullptr);
     if (!partition || size <= 0 || static_cast<uint64_t>(size) > partition->size)
     {
@@ -297,8 +414,14 @@ bool FirmnginOtaTransfer::execute()
         error_ = "Firmware publisher signature is missing or invalid";
         return false;
     }
+    if (headers.sha256.length() != 0 &&
+        (headers.sha256.length() != 64 || !fng_equalsIgnoreCase(headers.sha256, request_.firmware.sha256)))
+    {
+        error_ = "OTA_MANIFEST_INVALID: Firmware SHA256 header does not match manifest";
+        return false;
+    }
     if (headers.keyHash.length() && (!isValidOTAHash(headers.keyHash) ||
-        !fng_equalsIgnoreCase(publicKeyHash(request_.publisherKey), headers.keyHash)))
+        !fng_equalsIgnoreCase(publicKeyHash(publisher.ctx), headers.keyHash)))
     {
         error_ = "OTA_PUBLISHER_KEY_MISMATCH: Device publisher key differs from server";
         return false;
@@ -317,14 +440,18 @@ bool FirmnginOtaTransfer::execute()
         return false;
     }
     esp_http_client_set_timeout_ms(http.handle, 250);
-    uint8_t buffer[256];
+    // Heap, not stack: the task has 8 KB and mbedtls runs on the same stack.
+    // 2 KB cuts flash-write calls roughly 8x against the old 256-byte chunks.
+    std::vector<uint8_t> chunk(2048);
+    uint8_t *buffer = chunk.data();
+    const size_t bufferSize = chunk.size();
     int64_t received = 0;
     unsigned long lastByte = fng_now_ms();
     int lastBucket = -1;
     while (received < size && !cancelled_)
     {
         const int count = esp_http_client_read(http.handle, reinterpret_cast<char *>(buffer),
-            static_cast<int>(std::min<int64_t>(sizeof(buffer), size - received)));
+            static_cast<int>(std::min<int64_t>(bufferSize, size - received)));
         if (count <= 0)
         {
             if (count < 0 && count != -ESP_ERR_HTTP_EAGAIN)
@@ -374,7 +501,7 @@ bool FirmnginOtaTransfer::execute()
         error_ = "SHA256 mismatch";
         return false;
     }
-    const char *failure = verifySignature(request_.publisherKey, digest, headers.signature);
+    const char *failure = verifySignature(publisher.ctx, digest, headers.signature);
     if (failure != nullptr)
     {
         error_ = failure;

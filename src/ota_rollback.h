@@ -1,5 +1,5 @@
-#ifndef FIRMNGIN_OTA_ROLLBACK_H
-#define FIRMNGIN_OTA_ROLLBACK_H
+#ifndef FNG_OTA_ROLLBACK_H
+#define FNG_OTA_ROLLBACK_H
 
 // OTA boot-rollback state machine. Portable: no Arduino types, no NVS.
 // The caller (Firmngin) owns persistence (Preferences) and the esp_ota_* calls.
@@ -20,6 +20,10 @@ struct OtaRollbackState
     const char *lastOkVersion; // may be nullptr
     bool pending;
     int bootCount;
+    // Optional health check run before marking the candidate valid. nullptr
+    // keeps the legacy uptime-only confirmation.
+    bool (*healthCheck)(void *ctx) = nullptr;
+    void *healthCtx = nullptr;
 };
 
 struct OtaRollbackResult
@@ -34,17 +38,17 @@ struct OtaRollbackResult
 // treated as "". uptimeMs is the time since boot (0 on the very first check).
 // candidatePartition: 1 = running the saved target partition, 0 = another
 // partition, -1 = legacy state without partition identity (version fallback).
-OtaRollbackResult firmngin_ota_rollback_decide(const char *runningVersion,
+OtaRollbackResult fng_ota_rollback_decide(const char *runningVersion,
                                                const OtaRollbackState &state,
                                                unsigned long uptimeMs,
                                                int candidatePartition = -1);
 
 // Arduino Preferences::remove returns false for an absent key.
 template <typename Store>
-bool firmngin_clear_ota_boot_report(Store &store)
+bool fng_clear_ota_boot_report(Store &store)
 {
     return (!store.isKey("boot_report") || store.remove("boot_report")) &&
            (!store.isKey("boot_message") || store.remove("boot_message"));
 }
 
-#endif // FIRMNGIN_OTA_ROLLBACK_H
+#endif // FNG_OTA_ROLLBACK_H

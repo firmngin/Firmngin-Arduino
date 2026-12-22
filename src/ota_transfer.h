@@ -1,5 +1,5 @@
-#ifndef FIRMNGIN_OTA_TRANSFER_H
-#define FIRMNGIN_OTA_TRANSFER_H
+#ifndef FNG_OTA_TRANSFER_H
+#define FNG_OTA_TRANSFER_H
 
 #include "ota_manifest.h"
 #include "ota_progress.h"
@@ -14,8 +14,15 @@ struct FirmnginOtaRequest
 {
     String baseUrl, deviceId, deviceKey;
     String ca, clientCert, privateKey, publisherKey;
+    String publisherKeyId;
     String board, model, currentVersion;
     FirmnginOtaManifest firmware;
+    // Extra trusted keys (beyond the default publisherKey above); copied so
+    // the worker owns its snapshot. Total keys incl. default <= 4.
+    String trustedKeyIds[FNG_OTA_MAX_EXTRA_TRUSTED_KEYS];
+    String trustedKeyPems[FNG_OTA_MAX_EXTRA_TRUSTED_KEYS];
+    size_t trustedKeyCount = 0;
+    uint32_t securityVersion = 0;
     bool insecure = false;
     bool clientAuth = false;
 };
@@ -27,11 +34,22 @@ struct FirmnginOtaEvent
     char status[16] = {};
     char message[160] = {};
     char firmwareId[37] = {};
+    uint32_t securityVersion = 0;
     int progress = -1;
     const esp_partition_t *partition = nullptr;
 };
 
-bool firmngin_ota_public_key_valid(const String &pem);
+bool fng_ota_public_key_valid(const String &pem);
+
+// Verifies a v2 manifest signature: RSA PKCS#1 v1.5 SHA-256 over the exact
+// manifest_canonical bytes, signature decoded from standard padded Base64.
+bool fng_ota_verify_manifest_signature(const char *publicKeyPem, const String &canonical,
+                                       const String &signatureBase64);
+
+// Device signature of an OTA GET: HMAC-SHA256 over deviceId.timestamp.GET.path,
+// the canonical string firmnginbe verifies.
+String fng_ota_signature(const char *deviceId, const char *deviceKey, const char *path,
+                              unsigned long timestamp);
 
 // One task owns all transfer resources. Only fixed-size event copies cross back
 // to Firmngin::loop(); the worker never calls application code or selects boot.
@@ -53,6 +71,7 @@ private:
     TaskHandle_t owner_ = nullptr;
     String error_;
     bool noUpdate_ = false;
+    uint32_t acceptedSecurityVersion_ = 0;
     const esp_partition_t *partition_ = nullptr;
     static void task(void *context);
     bool execute();

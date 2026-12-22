@@ -1,4 +1,7 @@
 #include "firmngin.h"
+#if defined(ESP_PLATFORM)
+#include <cJSON.h>
+#endif
 #include "firmngin_identity.h"
 #include "hmac.h"
 #include "http_response.h"
@@ -25,9 +28,6 @@
 const char *NTP_SERVER = "pool.ntp.org";
 int GMT_OFFSET_SEC = 7 * 3600;
 int DAYLIGHT_OFFSET_SEC = 0;
-
-const char *MQTT_SERVER_ADDR = FIRMNGIN_BROKER_ADDR;
-const int MQTT_SERVER_PORT = FIRMNGIN_BROKER_PORT;
 
 static bool parseFingerprintHex(const String &hexValue, uint8_t out[20])
 {
@@ -105,13 +105,13 @@ static bool isConfiguredPEM(const char *pem, const char *beginMarker)
 }
 
 #if defined(ESP_PLATFORM)
-Firmngin::Firmngin(const char *deviceId, const char *deviceKey)
+Firmngin::Firmngin(const char *deviceId, const char *deviceKey, const char *brokerAddr, int brokerPort)
     : _deviceId(deviceId),
       _deviceKey(deviceKey),
       _debug(false),
       _lastMQTTAttempt(0),
-      _mqttServer(MQTT_SERVER_ADDR),
-      _mqttPort(MQTT_SERVER_PORT),
+      _mqttServer(brokerAddr),
+      _mqttPort(brokerPort),
       _e2eeEnabled(false)
 {
     if (!PLATFORM_SUPPORTED)
@@ -120,13 +120,13 @@ Firmngin::Firmngin(const char *deviceId, const char *deviceKey)
     }
 }
 
-Firmngin::Firmngin(const char *deviceId, const char *deviceKey, const char *caCert, const char *clientCert, const char *privateKey)
+Firmngin::Firmngin(const char *deviceId, const char *deviceKey, const char *caCert, const char *clientCert, const char *privateKey, const char *brokerAddr, int brokerPort)
     : _deviceId(deviceId),
       _deviceKey(deviceKey),
       _debug(false),
       _lastMQTTAttempt(0),
-      _mqttServer(MQTT_SERVER_ADDR),
-      _mqttPort(MQTT_SERVER_PORT),
+      _mqttServer(brokerAddr),
+      _mqttPort(brokerPort),
       _e2eeEnabled(false),
       _caCert(caCert),
       _clientCert(clientCert),
@@ -139,13 +139,13 @@ Firmngin::Firmngin(const char *deviceId, const char *deviceKey, const char *caCe
     }
 }
 
-Firmngin::Firmngin(const char *deviceId, const char *deviceKey, const uint8_t *fingerprint, const char *clientCert, const char *privateKey)
+Firmngin::Firmngin(const char *deviceId, const char *deviceKey, const uint8_t *fingerprint, const char *clientCert, const char *privateKey, const char *brokerAddr, int brokerPort)
     : _deviceId(deviceId),
       _deviceKey(deviceKey),
       _debug(false),
       _lastMQTTAttempt(0),
-      _mqttServer(MQTT_SERVER_ADDR),
-      _mqttPort(MQTT_SERVER_PORT),
+      _mqttServer(brokerAddr),
+      _mqttPort(brokerPort),
       _e2eeEnabled(false),
       _caCert(nullptr),
       _clientCert(clientCert),
@@ -158,13 +158,13 @@ Firmngin::Firmngin(const char *deviceId, const char *deviceKey, const uint8_t *f
     }
 }
 #else
-Firmngin::Firmngin(const char *deviceId, const char *deviceKey)
+Firmngin::Firmngin(const char *deviceId, const char *deviceKey, const char *brokerAddr, int brokerPort)
     : _deviceId(deviceId),
       _deviceKey(deviceKey),
       _debug(false),
       _lastMQTTAttempt(0),
-      _mqttServer(MQTT_SERVER_ADDR),
-      _mqttPort(MQTT_SERVER_PORT),
+      _mqttServer(brokerAddr),
+      _mqttPort(brokerPort),
       _e2eeEnabled(false)
 {
     if (!PLATFORM_SUPPORTED)
@@ -220,117 +220,117 @@ void Firmngin::_applyIdentity(const FirmnginIdentityRecord &identity)
     _runtimeAudioStreamToken = identity.audioStreamToken;
 }
 
-String Firmngin::getPathPayment(String deviceId)
+String Firmngin::getPathPayment(const String &deviceId)
 {
     return String("/c/") + deviceId + "/" + PATH_PAYMENT;
 }
 
-String Firmngin::getPathDispense(String deviceId)
+String Firmngin::getPathDispense(const String &deviceId)
 {
     return String("/c/") + deviceId + "/" + PATH_DISPENSE;
 }
 
-String Firmngin::getPathDeviceStatus(String deviceId)
+String Firmngin::getPathDeviceStatus(const String &deviceId)
 {
     return String("/c/") + deviceId + "/" + PATH_DEVICE_STATUS;
 }
 
-String Firmngin::getPathPendingPayment(String deviceId)
+String Firmngin::getPathPendingPayment(const String &deviceId)
 {
     return String("/c/") + deviceId + "/" + PATH_PENDING_PAYMENT;
 }
 
-String Firmngin::getPathPostpaidReady(String deviceId)
+String Firmngin::getPathPostpaidReady(const String &deviceId)
 {
     return String("/c/") + deviceId + "/" + PATH_POSTPAID_READY;
 }
 
-String Firmngin::getPathMetadataOnPending(String deviceId)
+String Firmngin::getPathMetadataOnPending(const String &deviceId)
 {
     return String("/c/") + deviceId + "/" + PATH_METADATA_ON_PENDING;
 }
 
-String Firmngin::getPathMetadataPostpaidReady(String deviceId)
+String Firmngin::getPathMetadataPostpaidReady(const String &deviceId)
 {
     return String("/c/") + deviceId + "/" + PATH_METADATA_POSTPAID_READY;
 }
 
-String Firmngin::getPathMetadataOnActiveService(String deviceId)
+String Firmngin::getPathMetadataOnActiveService(const String &deviceId)
 {
     return String("/c/") + deviceId + "/" + PATH_METADATA_ON_ACTIVE_SERVICE;
 }
 
-String Firmngin::getPathMetadataOnExpired(String deviceId)
+String Firmngin::getPathMetadataOnExpired(const String &deviceId)
 {
     return String("/c/") + deviceId + "/" + PATH_METADATA_ON_EXPIRED;
 }
 
-String Firmngin::getPathMetadataOnSuccess(String deviceId)
+String Firmngin::getPathMetadataOnSuccess(const String &deviceId)
 {
     return String("/c/") + deviceId + "/" + PATH_METADATA_ON_SUCCESS;
 }
 
-String Firmngin::getPathInit(String deviceId)
+String Firmngin::getPathInit(const String &deviceId)
 {
     return String("/c/") + deviceId + "/init";
 }
 
-String Firmngin::getPathDisplayPIN(String deviceId)
+String Firmngin::getPathDisplayPIN(const String &deviceId)
 {
     return String("/c/") + deviceId + "/dpin";
 }
 
-String Firmngin::getPathVerificationResult(String deviceId)
+String Firmngin::getPathVerificationResult(const String &deviceId)
 {
     return String("/c/") + deviceId + "/vr";
 }
 
-String Firmngin::getPathUsageResponse(String deviceId)
+String Firmngin::getPathUsageResponse(const String &deviceId)
 {
     return String("/c/") + deviceId + "/ur";
 }
 
-String Firmngin::getPathLimitExceeded(String deviceId)
+String Firmngin::getPathLimitExceeded(const String &deviceId)
 {
     return String("/c/") + deviceId + "/le";
 }
 
-String Firmngin::getPathNearLimit(String deviceId)
+String Firmngin::getPathNearLimit(const String &deviceId)
 {
     return String("/c/") + deviceId + "/nl";
 }
 
-String Firmngin::getPathUpdateEntity(String deviceId)
+String Firmngin::getPathUpdateEntity(const String &deviceId)
 {
     return String("/d/") + deviceId + "/ps";
 }
 
-String Firmngin::getPathUpdateEntities(String deviceId)
+String Firmngin::getPathUpdateEntities(const String &deviceId)
 {
     return String("/d/") + deviceId + "/psb";
 }
 
-String Firmngin::getPathRequestInit(String deviceId)
+String Firmngin::getPathRequestInit(const String &deviceId)
 {
     return String("/d/") + deviceId + "/a/init";
 }
 
-String Firmngin::getPathSessionEnd(String deviceId)
+String Firmngin::getPathSessionEnd(const String &deviceId)
 {
     return String("/d/") + deviceId + "/a/ses-n";
 }
 
-String Firmngin::getPathEntityCommand(String deviceId)
+String Firmngin::getPathEntityCommand(const String &deviceId)
 {
     return String("/d/") + deviceId + "/rs/+";
 }
 
-String Firmngin::getPathPing(String deviceId)
+String Firmngin::getPathPing(const String &deviceId)
 {
     return String("/c/") + deviceId + "/" + PATH_PING;
 }
 
-String Firmngin::getOTATriggerPath(String deviceId)
+String Firmngin::getOTATriggerPath(const String &deviceId)
 {
     return String("/c/") + deviceId + "/ot/trg";
 }
@@ -408,12 +408,6 @@ void Firmngin::begin()
     {
         Console.println("ERROR: device identity is not configured; connection blocked");
         return;
-    }
-    else
-    {
-#if KEYS_H_AVAILABLE
-        activeDecryptor = DECRYPTOR;
-#endif
     }
 
     if (!validateDeviceCredentials(_deviceId, _deviceKey))
@@ -541,6 +535,7 @@ void Firmngin::begin()
         {
             _stateCallbacks.push_back(entry);
         }
+        _entityReaders.loadDefaults();
         for (const auto &entry : deferredEntityRegistrations())
         {
             _entityCallbacks[entry.first] = entry.second;
@@ -729,7 +724,7 @@ Verifications::Verifications(const String &jsonPayload)
     _preconditionMet = false;
     _rawPayload = jsonPayload;
 
-    firmngin_json::Parser p(jsonPayload.c_str(), jsonPayload.length());
+    fng_json::Parser p(jsonPayload.c_str(), jsonPayload.length());
     char buf[128];
 
     if (p.getString("pi", buf, sizeof(buf)) > 0)
@@ -750,7 +745,7 @@ Verifications::Verifications(const String &jsonPayload)
 // Payments constructor: parses pp or pm JSON automatically
 TerminalQR::TerminalQR(const String &payload)
 {
-    firmngin_json::Parser p(payload.c_str(), payload.length());
+    fng_json::Parser p(payload.c_str(), payload.length());
     // Allocate once for the entire event. Raw QR content must never be truncated
     // to the short string buffers used by payment titles.
     std::unique_ptr<char[]> buf(new (std::nothrow) char[payload.length() + 1]);
@@ -794,7 +789,7 @@ Payments::Payments(const String &jsonPayload)
     _isPrePaid = false;
     _rawPayload = jsonPayload;
 
-    firmngin_json::Parser p(jsonPayload.c_str(), jsonPayload.length());
+    fng_json::Parser p(jsonPayload.c_str(), jsonPayload.length());
     char buf[128];
 
     if (p.getString("it", buf, sizeof(buf)) > 0)
@@ -837,7 +832,7 @@ Dispenses::Dispenses(const String &jsonPayload)
             p++;
         if (p >= end || *p == ']')
             break;
-        size_t n = firmngin_json::_extractString(p, end, buf, sizeof(buf));
+        size_t n = fng_json::_extractString(p, end, buf, sizeof(buf));
         if (n == 0)
             break;
         _skus[_count++] = String(buf);
@@ -928,7 +923,7 @@ String Firmngin::_resolveAudioStreamUrl() const
         return "";
 
     char streamId[33];
-    if (!firmngin_audio_stream_id(_deviceId, _deviceKey, streamId, sizeof(streamId)))
+    if (!fng_audio_stream_id(_deviceId, _deviceKey, streamId, sizeof(streamId)))
         return "";
 
     String hostAndBase = fng_substring(base, static_cast<int>(schemeEnd - base.c_str()) + 3);
@@ -1076,7 +1071,7 @@ bool Firmngin::startAudioInput(const char *key)
     _audioInputStopRequested = false;
     _audioInputCancelRequested = false;
     _audioInputRecording = true;
-    if (xTaskCreate(_audioInputTask, "firmngin-mic", FIRMNGIN_AUDIO_INPUT_TASK_STACK,
+    if (xTaskCreate(_audioInputTask, "firmngin-mic", FNG_AUDIO_INPUT_TASK_STACK,
                     this, 2, &_audioInputTaskHandle) != pdPASS)
     {
         _finishAudioInput(true);
@@ -1110,7 +1105,7 @@ bool Firmngin::_sendAudioInputControl(const char *type, const char *entityKey, c
     if (ws == nullptr || !esp_websocket_client_is_connected(ws))
         return false;
     char payload[256];
-    firmngin_json::Builder builder(payload, sizeof(payload));
+    fng_json::Builder builder(payload, sizeof(payload));
     builder.reset();
     if (!builder.add("type", type) || !builder.add("entity_key", entityKey) ||
         !builder.add("capture_id", captureId))
@@ -1166,7 +1161,7 @@ void Firmngin::_runAudioInput()
     const unsigned long startedAt = fng_now_ms();
     bool cancelled = false;
 
-    while (!_audioInputStopRequested && fng_now_ms() - startedAt < FIRMNGIN_AUDIO_INPUT_MAX_MS)
+    while (!_audioInputStopRequested && fng_now_ms() - startedAt < FNG_AUDIO_INPUT_MAX_MS)
     {
         MicrophoneSource *source = _activeMicrophone;
         if (source == nullptr || source->i2s.read(raw, sizeof(raw)) != sizeof(raw))
@@ -1174,8 +1169,8 @@ void Firmngin::_runAudioInput()
             cancelled = true;
             break;
         }
-        if (firmngin_audio_inmp441_to_mono_s16le(
-                raw, sizeof(raw), source->i2s.selectedChannel() == FIRMNGIN_I2S_RIGHT,
+        if (fng_audio_inmp441_to_mono_s16le(
+                raw, sizeof(raw), source->i2s.selectedChannel() == FNG_I2S_RIGHT,
                 pcm, sizeof(pcm)) != sizeof(pcm))
         {
             cancelled = true;
@@ -1387,7 +1382,7 @@ bool Firmngin::_waitForAudioClock()
         return true;
     const unsigned long waitStart = fng_now_ms();
     while (static_cast<unsigned long>(time(nullptr)) < AUDIO_MIN_VALID_EPOCH &&
-           fng_now_ms() - waitStart < FIRMNGIN_NTP_SYNC_TIMEOUT_MS)
+           fng_now_ms() - waitStart < FNG_NTP_SYNC_TIMEOUT_MS)
         fng_delay_ms(50);
     return static_cast<unsigned long>(time(nullptr)) >= AUDIO_MIN_VALID_EPOCH;
 }
@@ -1412,14 +1407,14 @@ bool Firmngin::_buildAudioWsHeaders()
     const String path = audioStreamPath(_audioUrl);
     char message[AUDIO_AUTH_MESSAGE_MAX];
     if (path.length() == 0 ||
-        !firmngin_audio_ws_auth_message(_deviceId, String(now).c_str(), path.c_str(), message, sizeof(message)))
+        !fng_audio_ws_auth_message(_deviceId, String(now).c_str(), path.c_str(), message, sizeof(message)))
     {
         _notifyAudioEvent(AUDIO_ERROR, "audio stream url has no usable path");
         return false;
     }
     _audioHeaders += String("X-Device-ID: ") + _deviceId + "\r\n";
     _audioHeaders += String("X-Device-Timestamp: ") + String(now) + "\r\n";
-    _audioHeaders += String("X-Device-Signature: ") + firmngin_hmac_sha256_hex(_deviceKey, message) + "\r\n";
+    _audioHeaders += String("X-Device-Signature: ") + fng_hmac_sha256_hex(_deviceKey, message) + "\r\n";
     return true;
 }
 
@@ -1547,7 +1542,7 @@ bool Firmngin::openAudioStream(const FirmnginAudioConfig &config, AudioChunkCall
     _audioEndPending = false;
 
     _audioRx = xStreamBufferCreate(AUDIO_FRAME_BYTES * _audioBufferFrames, 1);
-    _audioEvents = xQueueCreate(FIRMNGIN_AUDIO_EVENT_QUEUE_LEN, sizeof(FirmnginAudioEventMessage));
+    _audioEvents = xQueueCreate(FNG_AUDIO_EVENT_QUEUE_LEN, sizeof(FirmnginAudioEventMessage));
     if (_audioRx == nullptr || _audioEvents == nullptr)
     {
         _releaseAudioQueues();
@@ -1621,7 +1616,7 @@ bool ActiveSession::endSession()
 // The wire key is the pin number (Entity(int)), so remember those values here:
 // `entity(pin)` then reports the server's state right after a reconnect instead of
 // staying empty until the first command or the first report from the sketch.
-static void collectInitEntityValues(const String &entitiesJson, std::map<String, String> &out)
+static void collectInitEntityValues(const String &entitiesJson, std::map<String, String> &out, const std::set<String> &dirty)
 {
     const char *p = entitiesJson.c_str();
     const char *end = p + entitiesJson.length();
@@ -1633,13 +1628,15 @@ static void collectInitEntityValues(const String &entitiesJson, std::map<String,
         const char *objEnd = strchr(objStart, '}');
         if (objEnd == nullptr || objEnd >= end)
             break;
-        firmngin_json::Parser entry(objStart, static_cast<size_t>(objEnd - objStart) + 1);
+        fng_json::Parser entry(objStart, static_cast<size_t>(objEnd - objStart) + 1);
         if (entry.has("p") && entry.has("v"))
         {
             const int pin = entry.getInt("p", -1);
             char value[64] = {0};
             entry.getString("v", value, sizeof(value));
-            if (pin >= 0)
+            // A key the device already changed locally (command applied this
+            // boot) is newer than anything this init snapshot can carry.
+            if (pin >= 0 && dirty.find(String(pin)) == dirty.end())
                 out[String(pin)] = String(value);
         }
         p = objEnd + 1;
@@ -1662,14 +1659,14 @@ static String findInitAudioStreamUrl(const String &entitiesJson)
         const char *objEnd = strchr(objStart, '}');
         if (objEnd == nullptr || objEnd >= end)
             break;
-        firmngin_json::Parser entry(objStart, static_cast<size_t>(objEnd - objStart) + 1);
+        fng_json::Parser entry(objStart, static_cast<size_t>(objEnd - objStart) + 1);
         const int type = entry.getInt("t", 0);
         if (type == 5 || type == 6)
         {
             // current_value remains the device-wide WebSocket endpoint. The latest
             // recording is stored separately in audio_clip_url, so only accept an
             // actual ws(s) URL here.
-            char url[FIRMNGIN_AUDIO_STREAM_URL_MAX];
+            char url[FNG_AUDIO_STREAM_URL_MAX];
             if (entry.getString("v", url, sizeof(url)) > 0 &&
                 fng_isWsSchemeC(url))
                 return String(url);
@@ -1692,7 +1689,7 @@ Inits::Inits(const String &jsonPayload)
     _deviceLocalEndFlag = 0;
     _rawPayload = jsonPayload;
 
-    firmngin_json::Parser p(jsonPayload.c_str(), jsonPayload.length());
+    fng_json::Parser p(jsonPayload.c_str(), jsonPayload.length());
     char buf[128];
 
     size_t rawLen = 0;
@@ -1732,7 +1729,7 @@ DeviceStates::DeviceStates(const String &jsonPayload)
     _state = "";
     _rawPayload = jsonPayload;
 
-    firmngin_json::Parser p(jsonPayload.c_str(), jsonPayload.length());
+    fng_json::Parser p(jsonPayload.c_str(), jsonPayload.length());
     char buf[64];
 
     if (p.getString("s", buf, sizeof(buf)) > 0)
@@ -1756,7 +1753,7 @@ Usages::Usages(const String &jsonPayload)
     _isLimitExceeded = false;
     _rawPayload = jsonPayload;
 
-    firmngin_json::Parser p(jsonPayload.c_str(), jsonPayload.length());
+    fng_json::Parser p(jsonPayload.c_str(), jsonPayload.length());
     char buf[64];
 
     _used = p.getInt("u", 0);
@@ -1804,21 +1801,18 @@ void Firmngin::loop()
         }
     }
 
-    static unsigned long lastReconnectAttempt = 0;
-    static unsigned long backoffDelay = 2000;
-
     _drainMqttInbox();
     if (!_mqttIsConnected())
     {
         if (!_mqttIsStarted())
         {
             unsigned long now = fng_now_ms();
-            if (now - lastReconnectAttempt > backoffDelay)
+            if (now - _reconnectAttemptMs > _reconnectBackoffMs)
             {
-                lastReconnectAttempt = now;
-                backoffDelay = std::min(backoffDelay * 2, 15000UL);
+                _reconnectAttemptMs = now;
+                _reconnectBackoffMs = std::min(_reconnectBackoffMs * 2, 15000UL);
                 if (connectServer())
-                    backoffDelay = 2000UL;
+                    _reconnectBackoffMs = 2000UL;
             }
         }
     }
@@ -1848,6 +1842,7 @@ void Firmngin::_otaRollbackSetup()
     _otaRollbackPending = _otaPrefs.getBool("pending", false);
     _otaRollbackBootCount = _otaPrefs.getUChar("boot_cnt", 0);
     _otaPendingPartition = _otaPrefs.getUInt("target_part", 0);
+    _otaSecurityVersion = _otaPrefs.getUInt("sec_ver", 0);
     _otaBootFirmwareID = _otaPrefs.getString("firmware_id", "");
     // A report survives reset until the QoS 1 outbox has drained. Never load a
     // completion while the candidate is still pending confirmation.
@@ -1866,8 +1861,10 @@ void Firmngin::_otaRollbackSetup()
     st.lastOkVersion = _otaLastOkVersion.c_str();
     st.pending = _otaRollbackPending;
     st.bootCount = _otaRollbackBootCount;
+    st.healthCheck = _otaHealthCheck;
+    st.healthCtx = _otaHealthCtx;
 
-    OtaRollbackResult res = firmngin_ota_rollback_decide(_firmwareVersion.c_str(), st, 0, _otaRunningCandidatePartition());
+    OtaRollbackResult res = fng_ota_rollback_decide(_firmwareVersion.c_str(), st, 0, _otaRunningCandidatePartition());
     _otaRollbackBootCount = res.nextBootCount;
     if (res.clearPending)
         _otaRollbackPending = false;
@@ -1923,7 +1920,7 @@ bool Firmngin::_persistOtaBootReport()
 bool Firmngin::_clearOtaBootReport()
 {
 #if defined(ESP_PLATFORM)
-    if (!_otaRollbackReady || !firmngin_clear_ota_boot_report(_otaPrefs))
+    if (!_otaRollbackReady || !fng_clear_ota_boot_report(_otaPrefs))
         return false;
 #endif
     _otaBootReportStatus = "";
@@ -1966,12 +1963,22 @@ void Firmngin::_otaRollbackLoop()
     if (_otaRollbackPending && !_otaRollbackMarkAttemptedThisBoot &&
         fng_now_ms() - _otaBootStartMs >= OTA_ROLLBACK_BOOT_OK_MS)
     {
+        // The health callback may do real checks; evaluate it at most once a second.
+        if (_otaHealthCheck != nullptr)
+        {
+            const unsigned long nowMs = fng_now_ms();
+            if (nowMs - _otaHealthCheckMs < 1000UL)
+                return;
+            _otaHealthCheckMs = nowMs;
+        }
         OtaRollbackState st;
         st.lastOkVersion = _otaLastOkVersion.c_str();
         st.pending = _otaRollbackPending;
         st.bootCount = _otaRollbackBootCount;
+        st.healthCheck = _otaHealthCheck;
+        st.healthCtx = _otaHealthCtx;
 
-        OtaRollbackResult res = firmngin_ota_rollback_decide(_firmwareVersion.c_str(), st, fng_now_ms() - _otaBootStartMs, _otaRunningCandidatePartition());
+        OtaRollbackResult res = fng_ota_rollback_decide(_firmwareVersion.c_str(), st, fng_now_ms() - _otaBootStartMs, _otaRunningCandidatePartition());
         if (res.action == OTA_RB_MARK_VALID)
         {
             _otaRollbackMarkAttemptedThisBoot = true;
@@ -2027,7 +2034,8 @@ bool Firmngin::_persistOtaRollbackState()
     }
     const size_t versionBytes = _otaPrefs.putString("last_ok", _otaLastOkVersion);
     const size_t bootCountBytes = _otaPrefs.putUChar("boot_cnt", (uint8_t)_otaRollbackBootCount);
-    if (versionBytes == 0 || bootCountBytes == 0)
+    const size_t securityVersionBytes = _otaPrefs.putUInt("sec_ver", _otaSecurityVersion);
+    if (versionBytes == 0 || bootCountBytes == 0 || securityVersionBytes == 0)
         return false;
     if (_otaRollbackPending &&
         (_otaPrefs.putUInt("target_part", _otaPendingPartition) == 0 ||
@@ -2040,15 +2048,26 @@ bool Firmngin::_persistOtaRollbackState()
 #endif
 }
 
-void Firmngin::_Debug(String message, bool newLine)
+// The const char* overload is the one literal call sites hit: it returns before
+// any String is built, so a silent device pays nothing for its debug lines.
+void Firmngin::_Debug(const char *message, bool newLine)
 {
-    if (_debug)
-    {
-        if (newLine)
-            Console.println(message);
-        else
-            Console.print(message);
-    }
+    if (!_debug)
+        return;
+    if (newLine)
+        Console.println(message);
+    else
+        Console.print(message);
+}
+
+void Firmngin::_Debug(const String &message, bool newLine)
+{
+    if (!_debug)
+        return;
+    if (newLine)
+        Console.println(message);
+    else
+        Console.print(message);
 }
 
 void Firmngin::printf(const char *fmt, ...)
@@ -2098,12 +2117,12 @@ bool Firmngin::_cloudLogSink(const char *line, unsigned long tsMs, void *user)
     snprintf(tsBuf, sizeof(tsBuf), "%lu", static_cast<unsigned long>(tsMs));
 
     char buf[FNG_CLOUDLOG_LINE_MAX * 2 + 64];
-    firmngin_json::Builder b(buf, sizeof(buf));
+    fng_json::Builder b(buf, sizeof(buf));
     b.reset();
     if (!b.addRaw("t", tsBuf))
         return false;
     char escaped[FNG_CLOUDLOG_LINE_MAX * 2];
-    firmngin_json::_jsonEscape(line, escaped, sizeof(escaped));
+    fng_json::_jsonEscape(line, escaped, sizeof(escaped));
     char quoted[FNG_CLOUDLOG_LINE_MAX * 2 + 2];
     const size_t escLen = strlen(escaped);
     quoted[0] = '"';
@@ -2247,8 +2266,8 @@ static bool decryptE2EE(const uint8_t *packet, size_t packetLen, const uint8_t *
 {
     *plainLen = 0;
 
-    // Minimum: 12 bytes nonce + 16 bytes tag
-    if (packetLen < 28)
+    // Minimum: nonce + tag, with no ciphertext
+    if (packetLen < FNG_E2EE_OVERHEAD)
         return false;
 
     const uint8_t *iv = packet;
@@ -2314,27 +2333,87 @@ static bool decryptE2EE(const uint8_t *packet, size_t packetLen, const uint8_t *
 #endif
 }
 
-void Firmngin::mqttCallback(char *path, uint8_t *payload, unsigned int length)
+void Firmngin::_applyConnectOutputs(const String &payload, uint32_t receivedSession)
+{
+#if defined(ESP_PLATFORM)
+    if (!_mqttIsConnected() || receivedSession != _mqttSession.load())
+    {
+        if (_debug) Console.println("[FNG_DEBUG] Restore skipped: this dashboard state belongs to a previous connection");
+        return;
+    }
+    if (!_connectSync.takeInit(receivedSession, fng_now_ms()))
+    {
+        if (_debug)
+            Console.println(_connectSync.restoresOutputs()
+                                ? "[FNG_DEBUG] Restore skipped: dashboard state arrived too late (over 5s). Outputs keep their current state"
+                                : "[FNG_DEBUG] Outputs keep their current state (setSyncOnConnect is off)");
+        return;
+    }
+
+    std::unique_ptr<cJSON, decltype(&cJSON_Delete)> root(
+        cJSON_ParseWithOpts(payload.c_str(), nullptr, true), &cJSON_Delete);
+    if (!root || !cJSON_IsObject(root.get())) return;
+    const cJSON *entries = cJSON_GetObjectItemCaseSensitive(root.get(), "e");
+    if (!cJSON_IsArray(entries)) return;
+    for (const cJSON *entry = entries->child; entry; entry = entry->next)
+    {
+        if (!_mqttIsConnected() || receivedSession != _mqttSession.load()) return;
+        const cJSON *pin = cJSON_GetObjectItemCaseSensitive(entry, "p");
+        const cJSON *type = cJSON_GetObjectItemCaseSensitive(entry, "t");
+        const cJSON *raw = cJSON_GetObjectItemCaseSensitive(entry, "v");
+        if (!cJSON_IsNumber(pin) || pin->valueint < 0 || pin->valuedouble != pin->valueint ||
+            !cJSON_IsNumber(type) || type->valuedouble != type->valueint ||
+            !cJSON_IsString(raw)) continue;
+
+        const String key(pin->valueint);
+        const auto handler = _entityCallbacks.find(key);
+        String value;
+        if (handler == _entityCallbacks.end() || !handler->second)
+        {
+            if (_debug) Console.printf("[FNG_DEBUG] Pin %s not restored: no ON_ENTITY handler in the sketch\n", key.c_str());
+            continue;
+        }
+        if (!_connectSync.output(key, type->valueint, raw->valuestring, value))
+        {
+            if (_debug && type->valueint == 0)
+                Console.printf("[FNG_DEBUG] Pin %s not restored: set its Pin Type in the dashboard (Digital Output or Analog Output)\n", key.c_str());
+            else if (_debug)
+                Console.printf("[FNG_DEBUG] Pin %s not restored: it is not an output, or a newer command already arrived\n", key.c_str());
+            continue;
+        }
+        if (_debug) Console.printf("[FNG_DEBUG] Pin %s restored to %s from the dashboard\n", key.c_str(), value.c_str());
+        // INIT is not a live command. Avoid global action callbacks and
+        // command echo. Registered readers sample after all init handlers.
+        EntityCommand cmd(key, value);
+        handler->second(cmd);
+    }
+#else
+    (void)payload;
+    (void)receivedSession;
+#endif
+}
+
+void Firmngin::mqttCallback(char *path, uint8_t *payload, unsigned int length, uint32_t receivedSession)
 {
     String payloadStr;
 
     if (!_e2eeEnabled || _e2eeKeyLen == 0)
     {
         payloadStr.reserve(length);
-        for (size_t i = 0; i < length; i++)
-        {
-            payloadStr += (char)payload[i];
-        }
+        payloadStr.concat(reinterpret_cast<const char *>(payload), length);
     }
     else
     {
         // Match the server transport bound without putting a large QR buffer on
         // the callback stack. decryptE2EE also receives the actual capacity.
-        const String gatewayRoutes = String("/d/") + _deviceId + "/gw/routes";
-        const unsigned int limit = _gatewayEnabled && strcmp(path, gatewayRoutes.c_str()) == 0 ? 65536U : 4096U;
-        if (length < 28 || length > limit)
+        char gatewayRoutes[128];
+        snprintf(gatewayRoutes, sizeof(gatewayRoutes), "/d/%s/gw/routes", _deviceId);
+        const unsigned int limit = _gatewayEnabled && strcmp(path, gatewayRoutes) == 0
+                                       ? FNG_GATEWAY_ROUTES_PAYLOAD_MAX
+                                       : FNG_MQTT_PAYLOAD_MAX;
+        if (length < FNG_E2EE_OVERHEAD || length > limit)
             return;
-        const size_t plainCapacity = length - 28;
+        const size_t plainCapacity = length - FNG_E2EE_OVERHEAD;
         std::unique_ptr<uint8_t[]> plainBuf(new (std::nothrow) uint8_t[plainCapacity ? plainCapacity : 1]);
         if (!plainBuf)
             return;
@@ -2343,14 +2422,11 @@ void Firmngin::mqttCallback(char *path, uint8_t *payload, unsigned int length)
         if (decryptE2EE(payload, length, _e2eeKeyBytes, _e2eeKeyLen, plainBuf.get(), plainCapacity, &plainLen))
         {
             payloadStr.reserve(plainLen);
-            for (size_t i = 0; i < plainLen; i++)
-            {
-                payloadStr += (char)plainBuf[i];
-            }
+            payloadStr.concat(reinterpret_cast<const char *>(plainBuf.get()), plainLen);
         }
         else
         {
-            Console.println("E2EE: decryption failed — verify DECRYPTOR key in keys.h matches the server key");
+            Console.println("E2EE: decryption failed — device key does not match the server key");
             return;
         }
     }
@@ -2518,9 +2594,12 @@ void Firmngin::mqttCallback(char *path, uint8_t *payload, unsigned int length)
     if (stateType == "init")
     {
         Inits i(payloadStr);
+        if (_debug && !i.isValid()) Console.println("[FNG_DEBUG] Dashboard state ignored: the server sent unreadable data");
         if (i.isValid())
         {
             _deviceInitReceived = true;
+            if (_debug) Console.println("[FNG_DEBUG] Dashboard state received");
+            _entityReaders.initialized(receivedSession);
             _applyAudioStreamUrl(i.audioStreamUrl());
             setMerchantStatus(i.merchantStatus());
             if (i.isOnActiveService() && i.activeOrderId().length() > 0)
@@ -2529,7 +2608,8 @@ void Firmngin::mqttCallback(char *path, uint8_t *payload, unsigned int length)
             }
             // Remember what the server announced before the sketch applies it: that
             // is the reconnect baseline `entity()` and reportAllEntities() use.
-            collectInitEntityValues(i.entities(), _localEntityValues);
+            collectInitEntityValues(i.entities(), _localEntityValues, _locallyDirtyEntities);
+            _applyConnectOutputs(payloadStr, receivedSession);
             if (_initCallback)
             {
                 _initCallback(i);
@@ -2553,7 +2633,7 @@ void Firmngin::mqttCallback(char *path, uint8_t *payload, unsigned int length)
 
     if (fng_indexOf(pathStr, "/ot/trg") >= 0)
     {
-        if (!firmngin_ota_can_start(_otaAsyncState))
+        if (!fng_ota_can_start(_otaAsyncState))
         {
             _Debug("OTA trigger ignored, download already in progress");
             return;
@@ -2561,7 +2641,7 @@ void Firmngin::mqttCallback(char *path, uint8_t *payload, unsigned int length)
 
         char firmwareID[48] = {0};
         char firmwareSHA256[65] = {0};
-        firmngin_json::Parser trigger(payloadStr.c_str(), payloadStr.length());
+        fng_json::Parser trigger(payloadStr.c_str(), payloadStr.length());
         const size_t firmwareIDLength = trigger.getString("firmware_id", firmwareID, sizeof(firmwareID));
         const size_t firmwareSHALength = trigger.getString("sha256", firmwareSHA256, sizeof(firmwareSHA256));
         bool validFirmwareID = firmwareIDLength == 36;
@@ -2598,10 +2678,12 @@ void Firmngin::mqttCallback(char *path, uint8_t *payload, unsigned int length)
         int rsIndex = fng_indexOf(pathStr, "/rs/");
         String entityKey = fng_substring(pathStr, rsIndex + 4); // after "/rs/"
         EntityCommand cmd(entityKey, payloadStr);
-        if (_entityCallbacks.count(entityKey) > 0 || _localEntityValues.count(entityKey) > 0)
-        {
-            _localEntityValues[entityKey] = payloadStr;
-        }
+        if (!_entityCallbacks.count(entityKey) && !_entityCallback && _entityGlobalCallbacks.empty())
+            return;
+        const uint32_t session = receivedSession;
+        if (!_mqttIsConnected() || session != _mqttSession.load()) return;
+        _connectSync.command(session, entityKey);
+        _applyingEntityKey = entityKey;
 
         for (const auto &callback : _entityGlobalCallbacks)
         {
@@ -2621,21 +2703,30 @@ void Firmngin::mqttCallback(char *path, uint8_t *payload, unsigned int length)
             _entityCallback(cmd);
         }
 
-        // Command echo (disable with setReportEntityCommands(false)): the handlers
-        // have run, so the value they applied is the entity's state. Reporting it
-        // is the only thing that clears the dashboard's pending state; silence
-        // keeps it "Awaiting device".
-        if (_reportEntityCommands)
+        // Never overwrite an explicit readback or replay a callback across sessions.
+        const bool needsReport = _applyingEntityKey == entityKey;
+        _applyingEntityKey = "";
+        if (!needsReport || !_mqttIsConnected() || session != _mqttSession.load())
+            return;
+        if (!_reportEntityCommands)
         {
-            pushEntity(entityKey.c_str(), payloadStr);
+            // Preserve legacy local state for sketches with no readback.
+            if (!_entityReaders.has(entityKey) &&
+                (_entityCallbacks.count(entityKey) || _localEntityValues.count(entityKey)))
+                markLocalEntityValue(entityKey, payloadStr);
+            return;
         }
+        String applied;
+        if (_entityReaders.afterCommand(entityKey, payloadStr, applied) &&
+            _mqttIsConnected() && session == _mqttSession.load())
+            _sendEntityValue(entityKey.c_str(), applied.c_str(), false);
     }
 }
 
 bool Firmngin::_gatewayPublish(const char *suffix, const String &payload)
 {
 #if defined(ESP_PLATFORM)
-    if (!_gatewayEnabled || !_mqttUp || !_mqtt || _mqttHelloPending || !suffix || payload.length() == 0 || payload.length() + 28 > FIRMNGIN_E2EE_BUFFER_SIZE) return false;
+    if (!_gatewayEnabled || !_mqttUp || !_mqtt || _mqttHelloPending || !suffix || payload.length() == 0 || payload.length() + FNG_E2EE_OVERHEAD > FNG_E2EE_BUFFER_SIZE) return false;
     String path = String("/d/") + _deviceId + "/gw/" + suffix;
     String wire = payload;
     if (strcmp(suffix, "routes/request") == 0) {
@@ -2646,16 +2737,23 @@ bool Firmngin::_gatewayPublish(const char *suffix, const String &payload)
         char observed[32];
         strftime(observed, sizeof(observed), "%Y-%m-%dT%H:%M:%SZ", &stamp);
         char request[192];
-        snprintf(request, sizeof(request), "{\"v\":1,\"message_id\":\"%08lx-%08lx-%08lx\",\"observed_at\":\"%s\"}", static_cast<unsigned long>(esp_random()), static_cast<unsigned long>(esp_random()), static_cast<unsigned long>(++_gatewaySequence), observed);
+        char id[32];
+        snprintf(id, sizeof(id), "%08lx-%08lx-%08lx", static_cast<unsigned long>(esp_random()), static_cast<unsigned long>(esp_random()), static_cast<unsigned long>(++_gatewaySequence));
+        _gatewayRouteRequest = id;
+        snprintf(request, sizeof(request), "{\"v\":1,\"message_id\":\"%s\",\"observed_at\":\"%s\"}", id, observed);
         wire = request;
     }
-    if (wire.length() + 28 > FIRMNGIN_E2EE_BUFFER_SIZE) return false;
+    if (wire.length() + FNG_E2EE_OVERHEAD > FNG_E2EE_BUFFER_SIZE) return false;
+    // Current gateways exchange JSON over authenticated TLS. Never downgrade
+    // an explicitly configured (including malformed) payload key.
+    if (!_e2eeEnabled && _runtimeDecryptor.length() == 0 && !_mqttNoTls && !_insecure)
+        return esp_mqtt_client_publish(_mqtt, path.c_str(), wire.c_str(), static_cast<int>(wire.length()), fng_gateway::qos, fng_gateway::retain) >= 0;
     if (!_e2eeEnabled || _e2eeKeyLen == 0) return false;
-    uint8_t encrypted[FIRMNGIN_E2EE_BUFFER_SIZE];
+    uint8_t encrypted[FNG_E2EE_BUFFER_SIZE];
     size_t length = 0;
     if (!encryptE2EE(reinterpret_cast<const uint8_t *>(wire.c_str()), wire.length(), _e2eeKeyBytes, _e2eeKeyLen, encrypted, &length)) return false;
-    // QoS 0, non-retained, direct send: bypass persistent queue and MQTT outbox.
-    return esp_mqtt_client_publish(_mqtt, path.c_str(), reinterpret_cast<const char *>(encrypted), static_cast<int>(length), 0, 0) >= 0;
+    // ESP-MQTT may retry the same envelope. Preserve its message ID.
+    return esp_mqtt_client_publish(_mqtt, path.c_str(), reinterpret_cast<const char *>(encrypted), static_cast<int>(length), fng_gateway::qos, fng_gateway::retain) >= 0;
 #else
     (void)suffix; (void)payload; return false;
 #endif
@@ -2684,10 +2782,10 @@ bool Firmngin::_publishPayload(const char *path, const char *payload, bool retai
     }
 
     size_t payloadLen = strlen(payload);
-    if (payloadLen + 28 > FIRMNGIN_E2EE_BUFFER_SIZE)
+    if (payloadLen + FNG_E2EE_OVERHEAD > FNG_E2EE_BUFFER_SIZE)
         return false;
 
-    uint8_t encrypted[FIRMNGIN_E2EE_BUFFER_SIZE];
+    uint8_t encrypted[FNG_E2EE_BUFFER_SIZE];
     size_t encryptedLen = 0;
     if (!encryptE2EE((const uint8_t *)payload, payloadLen, _e2eeKeyBytes, _e2eeKeyLen, encrypted, &encryptedLen))
         return false;
@@ -2729,21 +2827,37 @@ void Firmngin::setHealthStorageSource(FirmnginHealthStorageSource source)
     _healthStorage = std::move(source);
 }
 
+// Local entity knowledge only moves forward: every rs command and pushEntity
+// marks the key dirty so a later-arriving init snapshot (a server baseline
+// generated before the change, delivered on a different topic with no MQTT
+// ordering guarantee) cannot regress it and republish a pre-command value.
+void Firmngin::markLocalEntityValue(const String &key, const String &value)
+{
+    _localEntityValues[key] = value;
+    _locallyDirtyEntities.insert(key);
+}
+
 bool Firmngin::pushEntity(const char *key, const char *value)
+{
+    if (key && _applyingEntityKey == key)
+        _applyingEntityKey = "";
+    return _sendEntityValue(key, value, true);
+}
+
+bool Firmngin::_sendEntityValue(const char *key, const char *value, bool queueable)
 {
     if (_topicUpdateEntity.length() == 0)
         return false;
 
-    _localEntityValues[String(key)] = String(value);
+    markLocalEntityValue(String(key), String(value));
 
     char buf[256];
-    firmngin_json::Builder b(buf, sizeof(buf));
+    fng_json::Builder b(buf, sizeof(buf));
     b.reset();
-    b.add("k", key);
-    b.add("v", value);
-    b.add("t", getTimestampMillis());
+    if (!b.add("k", key) || !b.add("v", value) || !b.add("t", getTimestampMillis()))
+        return false;
 
-    return publishPayload(_topicUpdateEntity.c_str(), b.build());
+    return _publishPayload(_topicUpdateEntity.c_str(), b.build(), false, queueable);
 }
 
 bool Firmngin::pushEntity(const char *key, const String &value)
@@ -2857,8 +2971,8 @@ bool Firmngin::updateEntities(const char *jsonPayload)
         return false;
 
     // Wrap array payload with timestamp: {"t":<ms>,"items":[...]}
-    char buf[FIRMNGIN_BATCH_BUFFER_SIZE + 32];
-    firmngin_json::Builder b(buf, sizeof(buf));
+    char buf[FNG_BATCH_BUFFER_SIZE + 32];
+    fng_json::Builder b(buf, sizeof(buf));
     b.reset();
     if (!b.add("t", getTimestampMillis()) || !b.addRaw("items", jsonPayload))
         return false;
@@ -2873,8 +2987,8 @@ bool Firmngin::reportAllEntities()
     // After a reboot the server and the apps still hold the pre-crash value, and
     // init only tells the device what it believes. Reporting everything this
     // sketch actually applied is what makes the two agree again.
-    char buffer[FIRMNGIN_BATCH_BUFFER_SIZE];
-    firmngin_json::ArrayBuilder b(buffer, sizeof(buffer));
+    char buffer[FNG_BATCH_BUFFER_SIZE];
+    fng_json::ArrayBuilder b(buffer, sizeof(buffer));
     b.reset();
     for (const auto &entry : _localEntityValues)
     {
@@ -2911,7 +3025,7 @@ bool Firmngin::endSession()
     snprintf(mid, sizeof(mid), "%lu", now);
 
     char buf[160];
-    firmngin_json::Builder b(buf, sizeof(buf));
+    fng_json::Builder b(buf, sizeof(buf));
     b.reset();
     b.add("oid", _currentOrderId.c_str());
     b.add("src", "dev");
@@ -2940,7 +3054,7 @@ const char *Firmngin::setAmountTerminalQR(const String &amount)
     _terminalRequestSeq++;
     String requestId = String("dev-") + String(getTimestampMillis()) + "-" + String(_terminalRequestSeq);
     char buf[384];
-    firmngin_json::Builder b(buf, sizeof(buf));
+    fng_json::Builder b(buf, sizeof(buf));
     b.reset();
     if (!b.add("rid", requestId.c_str()) || !b.add("amt", amount.c_str()) || b.full())
         return "amount too long";
@@ -2957,7 +3071,7 @@ bool Firmngin::cancelTerminalQR()
 bool Firmngin::requestInit()
 {
     char buf[64];
-    firmngin_json::Builder b(buf, sizeof(buf));
+    fng_json::Builder b(buf, sizeof(buf));
     b.reset();
     b.add("t", getTimestampMillis());
     return publishPayload(getPathRequestInit(_deviceId).c_str(), b.build());
@@ -3121,7 +3235,7 @@ void Firmngin::_audioWsEventHandler(void *handlerArgs, esp_event_base_t, int32_t
             if (data->payload_offset != 0)
                 break;
             char entityKey[AUDIO_DETAIL_MAX];
-            FirmnginAudioEvent event = firmngin_audio_control_event(
+            FirmnginAudioEvent event = fng_audio_control_event(
                 data->data_ptr, static_cast<size_t>(data->data_len), entityKey, sizeof(entityKey));
             if (event == AUDIO_NONE)
                 break;
@@ -3375,10 +3489,10 @@ void Firmngin::_processAudio()
         if (finalFrame)
         {
             uint32_t fadePos = 0;
-            firmngin_audio_fade_out_s16le(mono, sizeof(mono), &fadePos,
+            fng_audio_fade_out_s16le(mono, sizeof(mono), &fadePos,
                                           AUDIO_SAMPLES_PER_FRAME);
         }
-        if (firmngin_audio_mono_s16le_to_stereo(mono, sizeof(mono), stereo, sizeof(stereo)) !=
+        if (fng_audio_mono_s16le_to_stereo(mono, sizeof(mono), stereo, sizeof(stereo)) !=
             sizeof(stereo))
         {
             xStreamBufferReset(_audioRx);
@@ -3397,7 +3511,7 @@ void Firmngin::_processAudio()
         _audioEndPending = false;
         static uint8_t silence[AUDIO_PLAYBACK_FRAME_BYTES];
         memset(silence, 0, sizeof(silence));
-        for (uint8_t i = 0; i < FIRMNGIN_AUDIO_TAIL_SILENCE_FRAMES; i++)
+        for (uint8_t i = 0; i < FNG_AUDIO_TAIL_SILENCE_FRAMES; i++)
             (void)_audioChunkCallback(silence, sizeof(silence));
         if (_audioEventCallback)
             _audioEventCallback(AUDIO_END,
@@ -3441,10 +3555,10 @@ bool Firmngin::uploadImage(const char *entityKey, uint8_t *data, size_t len, con
     unsigned long ts = time(nullptr);
     String path = "/device-camera/upload";
     String message = String(_deviceId) + "." + String(ts) + ".POST." + path;
-    String signature = firmngin_hmac_sha256_hex(_deviceKey, message.c_str());
+    String signature = fng_hmac_sha256_hex(_deviceKey, message.c_str());
     const char *activeServiceCA = _activeServiceCACert();
 
-    const char *securityError = firmngin_http_security_error(
+    const char *securityError = fng_http_security_error(
         _insecure, activeServiceCA != nullptr, fng_http_insecure_supported());
     if (securityError != nullptr)
     {
@@ -3514,7 +3628,7 @@ bool Firmngin::uploadImage(const char *entityKey, uint8_t *data, size_t len, con
     FirmnginHttpBodyResult bodyResult = FirmnginHttpBodyResult::Incomplete;
     if (sentOk)
     {
-        bodyResult = firmngin_read_http_body(
+        bodyResult = fng_read_http_body(
             [client](char *data, size_t capacity) {
                 return esp_http_client_read(client, data, static_cast<int>(capacity));
             },
@@ -3681,31 +3795,31 @@ bool LocationUpdate::_dispatch()
 
     char valueBuf[24];
     snprintf(valueBuf, sizeof(valueBuf), "%.6f", _lat);
-    if (!_builder.add(FIRMNGIN_ENTITY_KEY_LAT, valueBuf))
+    if (!_builder.add(FNG_ENTITY_KEY_LAT, valueBuf))
         return false;
 
     snprintf(valueBuf, sizeof(valueBuf), "%.6f", _lon);
-    if (!_builder.add(FIRMNGIN_ENTITY_KEY_LON, valueBuf))
+    if (!_builder.add(FNG_ENTITY_KEY_LON, valueBuf))
         return false;
 
     if (_hasAccuracy)
     {
         snprintf(valueBuf, sizeof(valueBuf), "%.2f", _accuracy);
-        if (!_builder.add(FIRMNGIN_ENTITY_KEY_ACCURACY, valueBuf))
+        if (!_builder.add(FNG_ENTITY_KEY_ACCURACY, valueBuf))
             return false;
     }
 
     if (_hasAlt)
     {
         snprintf(valueBuf, sizeof(valueBuf), "%.2f", _alt);
-        if (!_builder.add(FIRMNGIN_ENTITY_KEY_ALT, valueBuf))
+        if (!_builder.add(FNG_ENTITY_KEY_ALT, valueBuf))
             return false;
     }
 
     if (_hasSpeed)
     {
         snprintf(valueBuf, sizeof(valueBuf), "%.2f", _speed);
-        if (!_builder.add(FIRMNGIN_ENTITY_KEY_SPEED, valueBuf))
+        if (!_builder.add(FNG_ENTITY_KEY_SPEED, valueBuf))
             return false;
     }
 

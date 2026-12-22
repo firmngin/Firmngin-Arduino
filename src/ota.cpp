@@ -15,8 +15,56 @@ void Firmngin::setOTAFirmwarePublicKey(const char *publicKeyPem)
     _otaFirmwarePublicKey = publicKeyPem != nullptr ? publicKeyPem : "";
 }
 
+void Firmngin::setOtaTrustedKeys(const OtaTrustedKey *keys, size_t count)
+{
+    _otaTrustedKeyCount = 0;
+    for (size_t i = 0; i < FNG_OTA_MAX_EXTRA_TRUSTED_KEYS; ++i)
+    {
+        _otaTrustedKeyIds[i] = "";
+        _otaTrustedKeyPems[i] = "";
+    }
+    if (keys == nullptr || count == 0)
+        return;
+    for (size_t i = 0; i < count && _otaTrustedKeyCount < FNG_OTA_MAX_EXTRA_TRUSTED_KEYS; ++i)
+    {
+        if (keys[i].keyId == nullptr || keys[i].publicKeyPem == nullptr)
+            continue;
+        const String keyId(keys[i].keyId);
+        const String pem(keys[i].publicKeyPem);
+        if (keyId.length() == 0 || keyId.length() > FNG_OTA_TRUSTED_KEY_ID_MAX ||
+            pem.length() == 0 || pem.length() > FNG_OTA_TRUSTED_KEY_PEM_MAX)
+            continue;
+        _otaTrustedKeyIds[_otaTrustedKeyCount] = keyId;
+        _otaTrustedKeyPems[_otaTrustedKeyCount] = pem;
+        ++_otaTrustedKeyCount;
+    }
+}
+
+size_t Firmngin::_otaTrustedKeyList(OtaTrustedKey *out) const
+{
+    if (out == nullptr)
+        return 0;
+    size_t count = 0;
+    out[count].keyId = _otaFirmwareKeyId.c_str();
+    out[count].publicKeyPem = _otaFirmwarePublicKey.c_str();
+    ++count;
+    for (size_t i = 0; i < _otaTrustedKeyCount && count < FNG_OTA_MAX_TRUSTED_KEYS; ++i)
+    {
+        out[count].keyId = _otaTrustedKeyIds[i].c_str();
+        out[count].publicKeyPem = _otaTrustedKeyPems[i].c_str();
+        ++count;
+    }
+    return count;
+}
+
 void Firmngin::setEnableOTA(bool enabled) { _otaEnabled = enabled; }
 void Firmngin::enableOTA(bool enabled) { setEnableOTA(enabled); }
+
+void Firmngin::setOtaHealthCheck(OtaHealthCheck check, void *ctx)
+{
+    _otaHealthCheck = check;
+    _otaHealthCtx = ctx;
+}
 
 bool Firmngin::otaHTTPGet(const char *path, const char *queryParams, String &responseBody)
 {
@@ -30,7 +78,7 @@ bool Firmngin::otaHTTPGet(const char *path, const char *queryParams, String &res
         return false;
     }
     const char *ca = _activeServiceCACert();
-    const char *securityError = firmngin_http_security_error(_insecure, ca != nullptr,
+    const char *securityError = fng_http_security_error(_insecure, ca != nullptr,
                                                             fng_http_insecure_supported());
     if (securityError != nullptr)
     {
@@ -48,8 +96,7 @@ bool Firmngin::otaHTTPGet(const char *path, const char *queryParams, String &res
     const unsigned long timestamp = time(nullptr);
     char ts[24];
     snprintf(ts, sizeof(ts), "%lu", timestamp);
-    const String message = String(_deviceId) + "." + ts + ".GET." + fullPath;
-    const String signature = firmngin_hmac_sha256_hex(_deviceKey, message.c_str());
+    const String signature = fng_ota_signature(_deviceId, _deviceKey, fullPath.c_str(), timestamp);
     const bool opened =
         esp_http_client_set_header(client, "X-Device-ID", _deviceId) == ESP_OK &&
         esp_http_client_set_header(client, "X-Device-Timestamp", ts) == ESP_OK &&
@@ -61,7 +108,7 @@ bool Firmngin::otaHTTPGet(const char *path, const char *queryParams, String &res
     bool ok = false;
     if (opened)
     {
-        ok = firmngin_read_http_body(
+        ok = fng_read_http_body(
             [client](char *data, size_t capacity) { return esp_http_client_read(client, data, capacity); },
             [client]() { return esp_http_client_is_complete_data_received(client); },
             responseBody, 2048) == FirmnginHttpBodyResult::Complete;
@@ -78,13 +125,14 @@ bool Firmngin::checkOTA()
     // the loop. Its worker fetches a manifest when no cached artifact is present.
     if (_otaTransfer != nullptr || !_otaEnabled)
         return false;
-    if (!firmngin_ota_public_key_valid(_otaFirmwarePublicKey))
+    if (!fng_ota_public_key_valid(_otaFirmwarePublicKey))
     {
         publishOTAStatus("failed", "OTA publisher verification key is missing or invalid");
         return false;
     }
     String path;
-    if (!firmngin_ota_manifest_path(_firmwareTargetBoard, _firmwareTargetModel, _firmwareVersion, path))
+    if (!fng_ota_manifest_path(_firmwareTargetBoard, _firmwareTargetModel, _firmwareVersion,
+                               _otaSecurityVersion, path))
     {
         publishOTAStatus("failed", "OTA manifest query is too long");
         return false;
@@ -93,29 +141,61 @@ bool Firmngin::checkOTA()
     String body;
     if (!otaHTTPGet(path.c_str(), nullptr, body)) return false;
     FirmnginOtaManifest manifest;
-    const auto result = firmngin_parse_ota_manifest(body, manifest);
+    FirmnginOtaManifestV2 v2;
+    const auto v2Result = fng_parse_ota_manifest_v2(body, v2);
+    if (v2Result == FirmnginOtaManifestV2Parse::Invalid)
+    {
+        publishOTAStatus("failed", FNG_OTA_ERR_MANIFEST_INVALID);
+        return false;
+    }
+    if (v2Result == FirmnginOtaManifestV2Parse::Parsed)
+    {
+        OtaTrustedKey trusted[FNG_OTA_MAX_TRUSTED_KEYS];
+        const size_t trustedCount = _otaTrustedKeyList(trusted);
+        const char *verification = fng_ota_verify_manifest_v2(
+            v2, trusted, trustedCount, _firmwareTargetBoard, _firmwareTargetModel,
+            _otaSecurityVersion, fng_ota_verify_manifest_signature, manifest);
+        if (verification != nullptr)
+        {
+            publishOTAStatus("failed", verification);
+            return false;
+        }
+    }
+    else
+    {
+        const auto result = fng_parse_ota_manifest(body, manifest);
+        if (result == FirmnginOtaManifestResult::Invalid)
+        {
+            // Leave the previously accepted firmware identity untouched.
+            publishOTAStatus("failed", "Manifest fields are missing or invalid");
+            return false;
+        }
+        if (result == FirmnginOtaManifestResult::UpToDate)
+        {
+            _otaFirmwareID = manifest.id;
+            _otaFirmwareVersion = manifest.version;
+            _otaFirmwareSHA256 = manifest.sha256;
+            publishOTAStatus("uptodate", "No update available");
+            return true;
+        }
+    }
     _otaFirmwareID = manifest.id;
     _otaFirmwareVersion = manifest.version;
     _otaFirmwareSHA256 = manifest.sha256;
-    if (result == FirmnginOtaManifestResult::Invalid)
-    {
-        publishOTAStatus("failed", "Manifest fields are missing or invalid");
-        return false;
-    }
-    if (result == FirmnginOtaManifestResult::UpToDate)
-        publishOTAStatus("uptodate", "No update available");
-    else
-    {
-        const String message = String("Update available: ") + manifest.version;
-        publishOTAStatus("available", message.c_str());
-    }
+    const String message = String("Update available: ") + manifest.version;
+    publishOTAStatus("available", message.c_str());
     return true;
 }
 
 bool Firmngin::performOTA(const char *manifestUrl)
 {
-    (void)manifestUrl;
-    if (_otaTransfer != nullptr || !firmngin_ota_can_start(_otaAsyncState))
+    (void)manifestUrl; // Never used: the server comes from setOTABaseURL().
+    return performOTA();
+}
+
+bool Firmngin::performOTA()
+{
+    if (_otaTransfer != nullptr || !fng_ota_can_start(_otaAsyncState))
         return false;
     if (!_securityReady)
     {
@@ -130,10 +210,10 @@ bool Firmngin::performOTA(const char *manifestUrl)
     const char *failure = nullptr;
     const char *ca = _activeServiceCACert();
     if (!fng_startsWith(_otaBaseUrl, "https://")) failure = "OTA requires HTTPS";
-    else if (!firmngin_ota_public_key_valid(_otaFirmwarePublicKey))
+    else if (!fng_ota_public_key_valid(_otaFirmwarePublicKey))
         failure = "OTA publisher verification key is missing or invalid";
     else if (_otaRollbackPending) failure = "Previous OTA boot confirmation is still pending";
-    else failure = firmngin_http_security_error(_insecure, ca != nullptr, fng_http_insecure_supported());
+    else failure = fng_http_security_error(_insecure, ca != nullptr, fng_http_insecure_supported());
     if (failure != nullptr)
     {
         publishOTAStatus("failed", failure);
@@ -152,12 +232,21 @@ bool Firmngin::performOTA(const char *manifestUrl)
     request.clientCert = _clientCert != nullptr ? _clientCert : "";
     request.privateKey = _privateKey != nullptr ? _privateKey : "";
     request.publisherKey = _otaFirmwarePublicKey;
+    request.publisherKeyId = _otaFirmwareKeyId;
     request.board = _firmwareTargetBoard;
     request.model = _firmwareTargetModel;
     request.currentVersion = _firmwareVersion;
     request.firmware.id = _otaFirmwareID;
     request.firmware.version = _otaFirmwareVersion;
     request.firmware.sha256 = _otaFirmwareSHA256;
+    request.securityVersion = _otaSecurityVersion;
+    request.trustedKeyCount = 0;
+    for (size_t i = 0; i < _otaTrustedKeyCount && i < FNG_OTA_MAX_EXTRA_TRUSTED_KEYS; ++i)
+    {
+        request.trustedKeyIds[i] = _otaTrustedKeyIds[i];
+        request.trustedKeyPems[i] = _otaTrustedKeyPems[i];
+        ++request.trustedKeyCount;
+    }
     request.insecure = _insecure;
     request.clientAuth = _clientCert != nullptr || _privateKey != nullptr;
     _otaTransfer = new (std::nothrow) FirmnginOtaTransfer(request);
@@ -209,10 +298,15 @@ void Firmngin::_processOTA()
         const int previousRollbackBootCount = _otaRollbackBootCount;
         const uint32_t previousPendingPartition = _otaPendingPartition;
         const String previousBootFirmwareID = _otaBootFirmwareID;
+        const uint32_t previousSecurityVersion = _otaSecurityVersion;
         _otaPendingPartition = candidatePartition->address;
         _otaBootFirmwareID = _otaFirmwareID;
         _otaRollbackPending = true;
         _otaRollbackBootCount = 0;
+        // v2 manifest acceptance raises the monotonic counter in the same
+        // durable step as the rollback intent, before boot selection.
+        if (event.securityVersion > _otaSecurityVersion)
+            _otaSecurityVersion = event.securityVersion;
         // The worker never selects boot. Persist the rollback intent first.
         if (!_persistOtaRollbackState())
         {
@@ -220,6 +314,7 @@ void Firmngin::_processOTA()
             _otaRollbackBootCount = previousRollbackBootCount;
             _otaPendingPartition = previousPendingPartition;
             _otaBootFirmwareID = previousBootFirmwareID;
+            _otaSecurityVersion = previousSecurityVersion;
             _otaCleanup();
             publishOTAStatus("failed", "Rollback state could not be saved");
             _otaFirmwareID = "";
@@ -231,6 +326,7 @@ void Firmngin::_processOTA()
             _otaRollbackBootCount = previousRollbackBootCount;
             _otaPendingPartition = previousPendingPartition;
             _otaBootFirmwareID = previousBootFirmwareID;
+            _otaSecurityVersion = previousSecurityVersion;
             if (!_persistOtaRollbackState())
                 _Debug("OTA rollback: failed to restore state after boot partition error");
             _otaCleanup();
@@ -257,7 +353,7 @@ void Firmngin::_otaCleanup()
 void Firmngin::onOTAStatus(OTACallbackFunction callback) { _otaCallback = callback; }
 int Firmngin::normalizeOTAProgress(const char *status, const char *message)
 {
-    return firmngin_normalize_ota_progress(status, message);
+    return fng_normalize_ota_progress(status, message);
 }
 
 bool Firmngin::publishOTAStatus(const char *status, const char *message,
@@ -270,7 +366,7 @@ bool Firmngin::publishOTAStatus(const char *status, const char *message,
     for (const auto &callback : _otaCallbacks)
         if (callback) callback(status, message);
     char buffer[512], progress[8], detail[128];
-    firmngin_json::ArrayBuilder builder(buffer, sizeof(buffer));
+    fng_json::ArrayBuilder builder(buffer, sizeof(buffer));
     builder.reset();
     builder.add("ots", status);
     const int percent = progressOverride >= 0 ? progressOverride :

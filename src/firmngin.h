@@ -2,8 +2,11 @@
 #define FIRMNGINKIT_H
 
 #include "fng_compat.h"
+#include "entity_read.h"
+#include "entity_sync.h"
 #include "firmngin_identity.h"
 #include "firmngin_gateway.h"
+#include "gateway_delivery.h"
 #include "firmngin_cloudlog.h"
 #include <atomic>
 #if __has_include("firmngin_version.h")
@@ -16,11 +19,14 @@
 #include "json.h"
 #include "ota_rollback.h"
 #include "ota_progress.h"
+#include "firmngin_health.h"
 #include "audio_stream_protocol.h"
 #include "firmngin_i2s.h"
 #include "md5.h"
+#include "crypto.h"
 #include <time.h>
 #include <map>
+#include <set>
 #include <vector>
 #include <functional>
 #include <utility>
@@ -60,17 +66,19 @@ using FngPrefs = Preferences;
 #endif
 
 // Persistent queue (LITTLEFS-backed circular buffer for offline message retry)
-#define FIRMNGIN_QUEUE_FILE_NAME "/firmngin_q.dat"
-#define FIRMNGIN_QUEUE_MAGIC 0x464E5151U
-#define FIRMNGIN_QUEUE_VERSION 1
-#define FIRMNGIN_QUEUE_HEADER_SIZE 16
-#define FIRMNGIN_QUEUE_RECORD_SIZE 256
-#define FIRMNGIN_QUEUE_TOPIC_MAX 96
-#define FIRMNGIN_QUEUE_PAYLOAD_MAX 140
-#define FIRMNGIN_QUEUE_DEFAULT_CAPACITY 32
-#define FIRMNGIN_QUEUE_MIN_CAPACITY 4
-#define FIRMNGIN_QUEUE_MAX_CAPACITY 128
-#define FIRMNGIN_QUEUE_DRAIN_INTERVAL_MS 5000UL
+#define FNG_QUEUE_FILE_NAME "/firmngin_q.dat"
+#define FNG_QUEUE_MAGIC 0x464E5151U
+#define FNG_QUEUE_VERSION 1
+#define FNG_QUEUE_HEADER_SIZE 16
+#define FNG_QUEUE_RECORD_SIZE 256
+#define FNG_QUEUE_TOPIC_MAX 96
+#define FNG_QUEUE_PAYLOAD_MAX 140
+#define FNG_QUEUE_DEFAULT_CAPACITY 32
+// Drain persists the head every N records: a reboot mid-drain replays at most N.
+#define FNG_QUEUE_HEADER_PERSIST_EVERY 8
+#define FNG_QUEUE_MIN_CAPACITY 4
+#define FNG_QUEUE_MAX_CAPACITY 128
+#define FNG_QUEUE_DRAIN_INTERVAL_MS 5000UL
 
 // Second server connection, same bundled client as the platform one.
 #if !defined(FIRMNGIN_MQTT_CLIENT_DEFAULT_BUFFER_SIZE)
@@ -80,22 +88,34 @@ using FngPrefs = Preferences;
 typedef std::function<void(const char *topic, const uint8_t *payload, unsigned int length)> MqttMessageHandler;
 
 // Message Error Codes
-#define FMSG_ERR_NONE 0
-#define FMSG_ERR_QUEUE_FULL 1001
-#define FMSG_ERR_CONN_REFUSED 1002
-#define FMSG_ERR_CONN_TIMEOUT 1003
-#define FMSG_ERR_TLS_HANDSHAKE 1004
-#define FMSG_ERR_TLS_CERT_VERIFY 1005
-#define FMSG_ERR_TCP_CONNECT 1006
-#define FMSG_ERR_DNS_LOOKUP 1007
-#define FMSG_ERR_MESSAGE_TOO_LARGE 1008
-#define FMSG_ERR_BUFFER_OVERFLOW 1009
-#define FMSG_ERR_MUTEX_TIMEOUT 1010
-#define FMSG_ERR_UNKNOWN 1999
+#define FNG_ERR_NONE 0
+#define FNG_ERR_QUEUE_FULL 1001
+#define FNG_ERR_CONN_REFUSED 1002
+#define FNG_ERR_CONN_TIMEOUT 1003
+#define FNG_ERR_TLS_HANDSHAKE 1004
+#define FNG_ERR_TLS_CERT_VERIFY 1005
+#define FNG_ERR_TCP_CONNECT 1006
+#define FNG_ERR_DNS_LOOKUP 1007
+#define FNG_ERR_MESSAGE_TOO_LARGE 1008
+#define FNG_ERR_BUFFER_OVERFLOW 1009
+#define FNG_ERR_MUTEX_TIMEOUT 1010
+#define FNG_ERR_UNKNOWN 1999
 
-// Default Server Configuration
-#define DEFAULT_MQTT_SERVER "asia-jkt1.firmngin.dev"
-#define DEFAULT_MQTT_PORT 58884
+// Compatibility aliases for the old error-code names.
+#define FMSG_ERR_NONE FNG_ERR_NONE
+#define FMSG_ERR_QUEUE_FULL FNG_ERR_QUEUE_FULL
+#define FMSG_ERR_CONN_REFUSED FNG_ERR_CONN_REFUSED
+#define FMSG_ERR_CONN_TIMEOUT FNG_ERR_CONN_TIMEOUT
+#define FMSG_ERR_TLS_HANDSHAKE FNG_ERR_TLS_HANDSHAKE
+#define FMSG_ERR_TLS_CERT_VERIFY FNG_ERR_TLS_CERT_VERIFY
+#define FMSG_ERR_TCP_CONNECT FNG_ERR_TCP_CONNECT
+#define FMSG_ERR_DNS_LOOKUP FNG_ERR_DNS_LOOKUP
+#define FMSG_ERR_MESSAGE_TOO_LARGE FNG_ERR_MESSAGE_TOO_LARGE
+#define FMSG_ERR_BUFFER_OVERFLOW FNG_ERR_BUFFER_OVERFLOW
+#define FMSG_ERR_MUTEX_TIMEOUT FNG_ERR_MUTEX_TIMEOUT
+#define FMSG_ERR_UNKNOWN FNG_ERR_UNKNOWN
+
+// Default broker: DEFAULT_MQTT_SERVER / DEFAULT_MQTT_PORT live in firmngin_identity.h.
 
 // Check if keys.h exists for mTLS support
 #if __has_include("keys.h")
@@ -106,7 +126,7 @@ typedef std::function<void(const char *topic, const uint8_t *payload, unsigned i
 #endif
 
 #if !KEYS_H_AVAILABLE && !(defined(FIRMNGIN_FACTORY_SERIAL) && (FIRMNGIN_FACTORY_SERIAL != 0))
-#warning "keys.h not found — copy keys.h.template to your sketch folder and set DEVICE_ID / DEVICE_KEY"
+#warning "keys.h not found — download keys.h for this device from the Firmngin dashboard into your sketch folder"
 #endif
 
 #if !defined(DEVICE_ID)
@@ -123,28 +143,12 @@ typedef std::function<void(const char *topic, const uint8_t *payload, unsigned i
 #define DEVICE_KEY "YOUR_DEVICE_SECRET_KEY"
 #endif
 
-#if !defined(FIRMNGIN_BROKER_ADDR)
-#if defined(FIRMNGIN_SERVER_ADDR)
-#define FIRMNGIN_BROKER_ADDR FIRMNGIN_SERVER_ADDR
-#else
-#define FIRMNGIN_BROKER_ADDR DEFAULT_MQTT_SERVER
-#endif
-#endif
-
-#if !defined(FIRMNGIN_BROKER_PORT)
-#if defined(FIRMNGIN_SERVER_PORT)
-#define FIRMNGIN_BROKER_PORT FIRMNGIN_SERVER_PORT
-#else
-#define FIRMNGIN_BROKER_PORT DEFAULT_MQTT_PORT
-#endif
-#endif
-
 #if !defined(FIRMNGIN_SERVER_ADDR)
-#define FIRMNGIN_SERVER_ADDR FIRMNGIN_BROKER_ADDR
+#define FIRMNGIN_SERVER_ADDR DEFAULT_MQTT_SERVER
 #endif
 
 #if !defined(FIRMNGIN_SERVER_PORT)
-#define FIRMNGIN_SERVER_PORT FIRMNGIN_BROKER_PORT
+#define FIRMNGIN_SERVER_PORT DEFAULT_MQTT_PORT
 #endif
 
 #if !defined(FIRMNGIN_DEV_NO_TLS)
@@ -174,6 +178,9 @@ typedef std::function<void(const char *topic, const uint8_t *payload, unsigned i
 #if !defined(FIRMNGIN_OTA_BASE_URL)
 #define FIRMNGIN_OTA_BASE_URL "https://ota.firmngin.dev/api/v1/ota"
 #endif
+
+// After keys.h so a provisioning bundle can override FIRMNGIN_OTA_KEY_ID.
+#include "ota_manifest.h"
 
 #if !defined(FIRMNGIN_AUDIO_STREAM_BASE_URL)
 #define FIRMNGIN_AUDIO_STREAM_BASE_URL "https://astream.firmngin.dev"
@@ -228,7 +235,7 @@ private:
     String _rawPayload;
 
 public:
-    DeviceState(String state, String rawPayload) : _state(state), _rawPayload(rawPayload) {}
+    DeviceState(const String &state, const String &rawPayload) : _state(state), _rawPayload(rawPayload) {}
     String getState() const { return _state; }
     String getPayload() const { return _rawPayload; }
 };
@@ -490,6 +497,10 @@ typedef std::function<void(Inits &)> InitCallbackFunction;
 typedef std::function<void(EntityCommand &)> EntityCommandCallbackFunction;
 typedef std::function<void(ActiveSession &)> ActiveSessionCallbackFunction;
 typedef std::function<void(const char *status, const char *message)> OTACallbackFunction;
+// Device health: the library owns the wire format and the topic, so an app only
+// supplies what the firmware cannot know (a volume at a custom mount point).
+// See docs/device-health.md.
+typedef std::function<uint8_t(FirmnginHealthStorage *out, uint8_t capacity)> FirmnginHealthStorageSource;
 
 // Audio playback model (ESP32):
 //   WebSocket task → reassembles 640 B mono frames → ring buffer (non-blocking
@@ -499,19 +510,19 @@ typedef std::function<void(const char *status, const char *message)> OTACallback
 //   loop()         → drains the ring into I2S. Call loop() often.
 //   Clean audio.end → drain queued samples and fade the final frame to silence.
 //   flush / disconnect → bump generation, reset ring, fade the short I2S DMA tail.
-#define FIRMNGIN_AUDIO_BUFFER_FRAMES 48
-#define FIRMNGIN_AUDIO_FRAMES_PER_LOOP 8
-#define FIRMNGIN_AUDIO_TAIL_SILENCE_FRAMES 2
-#define FIRMNGIN_AUDIO_EVENT_QUEUE_LEN 8
-#define FIRMNGIN_AUDIO_WS_BUFFER_BYTES 1024
-#define FIRMNGIN_AUDIO_WS_TASK_STACK 4096
-#define FIRMNGIN_AUDIO_INPUT_TASK_STACK 6144
-#define FIRMNGIN_AUDIO_INPUT_MAX_MS 30000UL
+#define FNG_AUDIO_BUFFER_FRAMES 48
+#define FNG_AUDIO_FRAMES_PER_LOOP 8
+#define FNG_AUDIO_TAIL_SILENCE_FRAMES 2
+#define FNG_AUDIO_EVENT_QUEUE_LEN 8
+#define FNG_AUDIO_WS_BUFFER_BYTES 1024
+#define FNG_AUDIO_WS_TASK_STACK 4096
+#define FNG_AUDIO_INPUT_TASK_STACK 6144
+#define FNG_AUDIO_INPUT_MAX_MS 30000UL
 // How long openAudioStream waits for the first NTP sync (started by begin()) before
 // signing the stream connection fails with a clear error.
-#define FIRMNGIN_NTP_SYNC_TIMEOUT_MS 15000
+#define FNG_NTP_SYNC_TIMEOUT_MS 15000
 // Longest stream URL an init entity may carry in its value.
-#define FIRMNGIN_AUDIO_STREAM_URL_MAX 160
+#define FNG_AUDIO_STREAM_URL_MAX 160
 
 struct FirmnginAudioConfig
 {
@@ -521,11 +532,11 @@ struct FirmnginAudioConfig
     const char *token = nullptr;
 
     // Ring capacity in 20 ms mono frames (~960 ms at 48).
-    uint8_t bufferFrames = FIRMNGIN_AUDIO_BUFFER_FRAMES;
+    uint8_t bufferFrames = FNG_AUDIO_BUFFER_FRAMES;
     // Max frames drained per loop() pass. Raise if loop() is called infrequently.
-    uint8_t framesPerLoop = FIRMNGIN_AUDIO_FRAMES_PER_LOOP;
-    uint16_t websocketBufferBytes = FIRMNGIN_AUDIO_WS_BUFFER_BYTES;
-    uint16_t websocketTaskStack = FIRMNGIN_AUDIO_WS_TASK_STACK;
+    uint8_t framesPerLoop = FNG_AUDIO_FRAMES_PER_LOOP;
+    uint16_t websocketBufferBytes = FNG_AUDIO_WS_BUFFER_BYTES;
+    uint16_t websocketTaskStack = FNG_AUDIO_WS_TASK_STACK;
 
     // Deprecated no-op kept so existing sketches compile.
     uint16_t backpressureMs = 0;
@@ -778,21 +789,24 @@ inline std::vector<OTACallbackFunction> &deferredOTAStatusRegistrations()
     static void FNGIN_CONCAT(_fngin_ota_status_handler_, __LINE__)(const char *statusVar, const char *messageVar)
 
 // BatchState: Builder pattern for batch entity updates
-#define FIRMNGIN_BATCH_BUFFER_SIZE 1024
-#define FIRMNGIN_E2EE_BUFFER_SIZE (FIRMNGIN_BATCH_BUFFER_SIZE + 64)
+#define FNG_BATCH_BUFFER_SIZE 1024
+#define FNG_E2EE_BUFFER_SIZE (FNG_BATCH_BUFFER_SIZE + 64)
+// Inbound payload ceilings: ordinary topics, and the gateway routes snapshot.
+#define FNG_MQTT_PAYLOAD_MAX 4096
+#define FNG_GATEWAY_ROUTES_PAYLOAD_MAX 65536
 
-#define FIRMNGIN_ENTITY_KEY_LAT "lat"
-#define FIRMNGIN_ENTITY_KEY_LON "lon"
-#define FIRMNGIN_ENTITY_KEY_ACCURACY "accuracy"
-#define FIRMNGIN_ENTITY_KEY_ALT "alt"
-#define FIRMNGIN_ENTITY_KEY_SPEED "speed"
+#define FNG_ENTITY_KEY_LAT "lat"
+#define FNG_ENTITY_KEY_LON "lon"
+#define FNG_ENTITY_KEY_ACCURACY "accuracy"
+#define FNG_ENTITY_KEY_ALT "alt"
+#define FNG_ENTITY_KEY_SPEED "speed"
 
 class LocationUpdate
 {
 private:
     Firmngin *_instance;
-    char _buffer[FIRMNGIN_BATCH_BUFFER_SIZE];
-    firmngin_json::ArrayBuilder _builder;
+    char _buffer[FNG_BATCH_BUFFER_SIZE];
+    fng_json::ArrayBuilder _builder;
     double _lat;
     double _lon;
     float _accuracy;
@@ -827,8 +841,8 @@ class BatchState
 {
 private:
     Firmngin *_instance;
-    char _buffer[FIRMNGIN_BATCH_BUFFER_SIZE];
-    firmngin_json::ArrayBuilder _builder;
+    char _buffer[FNG_BATCH_BUFFER_SIZE];
+    fng_json::ArrayBuilder _builder;
 
 public:
     BatchState(Firmngin *instance) : _instance(instance), _builder(_buffer, sizeof(_buffer))
@@ -838,7 +852,7 @@ public:
 
     ~BatchState();
 
-    BatchState &add(String key, String value)
+    BatchState &add(const String &key, const String &value)
     {
         _builder.add(key.c_str(), value.c_str());
         return *this;
@@ -850,12 +864,12 @@ public:
         return add(String(key), String(value));
     }
 
-    BatchState &add(String key, const char *value)
+    BatchState &add(const String &key, const char *value)
     {
         return add(key, String(value));
     }
 
-    BatchState &add(int key, String value)
+    BatchState &add(int key, const String &value)
     {
         return add(String(key), value);
     }
@@ -865,7 +879,7 @@ public:
         return add(String(key), String(value));
     }
 
-    BatchState &add(String key, int value)
+    BatchState &add(const String &key, int value)
     {
         return add(key, String(value));
     }
@@ -875,7 +889,7 @@ public:
         return add(String(key), String(value));
     }
 
-    BatchState &add(String key, float value)
+    BatchState &add(const String &key, float value)
     {
         return add(key, String(value));
     }
@@ -885,7 +899,7 @@ public:
         return add(String(key), String(value));
     }
 
-    BatchState &add(String key, double value)
+    BatchState &add(const String &key, double value)
     {
         return add(key, String(value));
     }
@@ -922,12 +936,21 @@ public:
 class Firmngin
 {
 public:
+    // The broker defaults are expanded where the object is constructed (the
+    // sketch), not inside the library, so FIRMNGIN_SERVER_ADDR/PORT from the
+    // sketch's keys.h are honoured even by toolchains that do not put the
+    // sketch folder on the library include path (e.g. PlatformIO). Include
+    // keys.h before firmngin.h in that case.
 #if defined(ESP_PLATFORM)
-    Firmngin(const char *deviceId, const char *deviceKey);
-    Firmngin(const char *deviceId, const char *deviceKey, const char *caCert, const char *clientCert, const char *privateKey);
-    Firmngin(const char *deviceId, const char *deviceKey, const uint8_t *fingerprint, const char *clientCert, const char *privateKey);
+    Firmngin(const char *deviceId, const char *deviceKey,
+             const char *brokerAddr = FIRMNGIN_SERVER_ADDR, int brokerPort = FIRMNGIN_SERVER_PORT);
+    Firmngin(const char *deviceId, const char *deviceKey, const char *caCert, const char *clientCert, const char *privateKey,
+             const char *brokerAddr = FIRMNGIN_SERVER_ADDR, int brokerPort = FIRMNGIN_SERVER_PORT);
+    Firmngin(const char *deviceId, const char *deviceKey, const uint8_t *fingerprint, const char *clientCert, const char *privateKey,
+             const char *brokerAddr = FIRMNGIN_SERVER_ADDR, int brokerPort = FIRMNGIN_SERVER_PORT);
 #else
-    Firmngin(const char *deviceId, const char *deviceKey);
+    Firmngin(const char *deviceId, const char *deviceKey,
+             const char *brokerAddr = FIRMNGIN_SERVER_ADDR, int brokerPort = FIRMNGIN_SERVER_PORT);
 #endif
     ~Firmngin();
 
@@ -1016,6 +1039,23 @@ public:
     uint16_t getQueueSize() const;
     void clearQueue();
 
+    // Health telemetry: per-core CPU, internal/PSRAM heap, mounted storage and flash
+    // / NVS / reset diagnostics, sent as one report on /d/{id}/dh. Off by default:
+    // nothing on the server configures or acknowledges it, so a device that never
+    // calls this reports nothing. Once on, the first report goes out as soon as the
+    // link is up, then one per interval; a reconnect reports at once again.
+    // Nothing is backfilled or queued.
+    // setHealthTelemetry(false) turns reporting off whatever the interval (the
+    // cadence is kept for the next enable). Enabling returns false when intervalMs
+    // is outside [FNG_HEALTH_MIN_INTERVAL_MS, FNG_HEALTH_MAX_INTERVAL_MS] (1 s ..
+    // 24 h) — the setting is then left unchanged.
+    bool setHealthTelemetry(bool enabled, uint32_t intervalMs = FNG_HEALTH_DEFAULT_INTERVAL_MS);
+    FirmnginHealthConfig getHealthConfig() const { return _health.config(); }
+    // A volume at a mount point the firmware cannot guess. Standard mounts
+    // (LittleFS, /sd, /sdcard, /ffat) are measured without help; nothing here
+    // mounts or formats anything.
+    void setHealthStorageSource(FirmnginHealthStorageSource source);
+
     void on(const char *state, StateCallbackFunction callback);
     void on(DeviceStateType state, StateCallbackFunction callback);
     void on(DeviceStateType state, VerificationCallbackFunction callback);
@@ -1027,6 +1067,22 @@ public:
     void on(DeviceStateType state, EntityCommandCallbackFunction callback);
     void on(DeviceStateType state, ActiveSessionCallbackFunction callback);
     void onEntity(const char *key, EntityCommandCallbackFunction callback);
+
+    // Opt in before begin() to apply the server's INIT to registered outputs.
+    // Off by default. Readers report the resulting state in either mode.
+    void setSyncOnConnect(bool enabled) { _connectSync.setSyncOnConnect(enabled); }
+
+    // Register before begin(). Read the applied state after init and commands.
+    template<class Callback>
+    void onEntityRead(const char *key, Callback callback)
+    {
+        _entityReaders.onEntityRead(key, callback);
+    }
+    template<class Callback>
+    void onEntityRead(const Entity &entity, Callback callback)
+    {
+        onEntityRead(entity.key().c_str(), callback);
+    }
 
     // Audio reaches a device over one persistent WebSocket, not a URL per clip: the
     // backend streams PCM down it and a newer clip cancels the one still playing.
@@ -1081,12 +1137,10 @@ public:
     void stopAudioInput();
     bool isAudioInputRecording() const;
 
-    // After an entity command handler returns, publish the value it applied
-    // back to the server (`/d/{id}/ps`). That report is what clears the dashboard's
-    // pending/"Awaiting device" state — a device that only applies the command stays
-    // pending forever. Enabled by default; turn it off only for entities whose
-    // applied value differs from the command (clamping, a valve that failed),
-    // and call pushEntity() with the real value from the handler instead.
+
+    // Command reporting uses the registered reader, otherwise the request.
+    // An explicit pushEntity for the same key takes precedence. Disabling
+    // command reporting does not disable readback on connection.
     void setReportEntityCommands(bool enabled = true);
 
     bool pushEntity(const char *key, const char *value);
@@ -1142,12 +1196,28 @@ public:
     bool syncFirmwareInfo();
     void setOTABaseURL(const char *baseURL);
     // Required for OTA; use the public key paired with the backend signer.
+    // Its key id is FIRMNGIN_OTA_KEY_ID (default "default").
     void setOTAFirmwarePublicKey(const char *publicKeyPem);
+    // Register extra trusted OTA publisher keys by key_id for key rotation.
+    // Copies up to FNG_OTA_MAX_TRUSTED_KEYS - 1 (3) extra keys; the default
+    // setOTAFirmwarePublicKey() key always occupies one of the
+    // FNG_OTA_MAX_TRUSTED_KEYS (4) total slots. Unknown key ids fail closed.
+    void setOtaTrustedKeys(const OtaTrustedKey *keys, size_t count);
     void setEnableOTA(bool enabled = true);
     void enableOTA(bool enabled = true);
     bool checkOTA();
-    bool performOTA(const char *manifestUrl = nullptr);
+    bool performOTA();
+    // The URL argument was never read; the server is set with setOTABaseURL().
+    [[deprecated("performOTA() takes no URL: set the server with setOTABaseURL()")]]
+    bool performOTA(const char *manifestUrl);
     void onOTAStatus(OTACallbackFunction callback);
+
+    // Optional OTA health confirmation. Called on the confirmation path after the
+    // grace period; return true only when the new firmware is actually healthy
+    // (required init/sensors/connectivity done). False keeps the image pending so
+    // the bootloader can revert. Never set: confirmation after 60s uptime as before.
+    typedef bool (*OtaHealthCheck)(void *ctx);
+    void setOtaHealthCheck(OtaHealthCheck check, void *ctx = nullptr);
 
     // Camera image upload
     typedef void (*UploadCallbackFunction)(const char *response);
@@ -1160,10 +1230,12 @@ private:
     std::atomic<bool> _gatewayEnabled{false};
     std::atomic<bool> _gatewaySynced{false};
     String _gatewaySession;
+    String _gatewayRouteRequest;
     unsigned long _gatewayLastRequestMs = 0;
     uint32_t _gatewaySequence = 0;
     std::map<String, GatewayRoute> _gatewayRoutes;
-    std::map<String, bool> _gatewayOnline;
+    std::map<String, uint32_t> _gatewayOnline;
+    bool _gatewayChildReady(const String &id) const;
     std::map<String, GatewayChildCommand> _gatewayPending;
     std::map<String, int64_t> _gatewaySeen;
     GatewayRoutesCallback _gatewayRoutesCallback;
@@ -1219,8 +1291,9 @@ private:
 
 #if defined(ESP_PLATFORM)
     esp_mqtt_client_handle_t _mqtt = nullptr;
-    volatile bool _mqttUp = false;
-    volatile bool _mqttHelloPending = false;
+    bool _rxRetained[2] = {};
+    std::atomic<bool> _mqttUp{false};
+    std::atomic<bool> _mqttHelloPending{false};
     String _mqttWillTopic;
     QueueHandle_t _mqttInbox = nullptr;
     SemaphoreHandle_t _mqttLock = nullptr;
@@ -1284,7 +1357,10 @@ private:
 
     // Persistent offline queue state (LITTLEFS circular buffer)
     bool _queueEnabled = false;
-    uint16_t _queueCapacity = FIRMNGIN_QUEUE_DEFAULT_CAPACITY;
+    uint16_t _queueCapacity = FNG_QUEUE_DEFAULT_CAPACITY;
+    // loop() reconnect pacing: per instance, so two Firmngin objects never share it.
+    unsigned long _reconnectAttemptMs = 0;
+    unsigned long _reconnectBackoffMs = 2000UL;
     uint16_t _queueHead = 0;
     uint16_t _queueTail = 0;
     uint16_t _queueCount = 0;
@@ -1299,6 +1375,10 @@ private:
 #else
     String _otaFirmwarePublicKey;
 #endif
+    String _otaFirmwareKeyId = FIRMNGIN_OTA_KEY_ID;
+    String _otaTrustedKeyIds[FNG_OTA_MAX_EXTRA_TRUSTED_KEYS];
+    String _otaTrustedKeyPems[FNG_OTA_MAX_EXTRA_TRUSTED_KEYS];
+    size_t _otaTrustedKeyCount = 0;
     String _otaFirmwareVersion;
 
     // OTA boot rollback tracking (NVS via Preferences)
@@ -1307,6 +1387,7 @@ private:
     int _otaRollbackBootCount = 0;
     String _otaLastOkVersion;
     uint32_t _otaPendingPartition = 0;
+    uint32_t _otaSecurityVersion = 0;
     String _otaBootFirmwareID;
     unsigned long _otaBootReportRetryMs = 0;
     bool _otaRollbackMarkAttemptedThisBoot = false;
@@ -1314,6 +1395,9 @@ private:
     unsigned long _otaBootStartMs = 0;
     String _otaBootReportStatus;
     String _otaBootReportMessage;
+    OtaHealthCheck _otaHealthCheck = nullptr;
+    void *_otaHealthCtx = nullptr;
+    unsigned long _otaHealthCheckMs = 0;
 #if defined(ESP_PLATFORM)
     FngPrefs _otaPrefs;
 #endif
@@ -1355,10 +1439,10 @@ private:
     String _audioUrl;
     String _audioHeaders;
     String _audioToken;
-    uint8_t _audioBufferFrames = FIRMNGIN_AUDIO_BUFFER_FRAMES;
-    uint8_t _audioFramesPerLoop = FIRMNGIN_AUDIO_FRAMES_PER_LOOP;
-    uint16_t _audioWsBufferBytes = FIRMNGIN_AUDIO_WS_BUFFER_BYTES;
-    uint16_t _audioWsTaskStack = FIRMNGIN_AUDIO_WS_TASK_STACK;
+    uint8_t _audioBufferFrames = FNG_AUDIO_BUFFER_FRAMES;
+    uint8_t _audioFramesPerLoop = FNG_AUDIO_FRAMES_PER_LOOP;
+    uint16_t _audioWsBufferBytes = FNG_AUDIO_WS_BUFFER_BYTES;
+    uint16_t _audioWsTaskStack = FNG_AUDIO_WS_TASK_STACK;
     bool _audioReconnectPending = false;
     bool _audioKeepAlive = false;
     unsigned long _audioReconnectAtMs = 0;
@@ -1425,7 +1509,19 @@ private:
     OTACallbackFunction _otaCallback;
     std::vector<OTACallbackFunction> _otaCallbacks;
     std::vector<ActiveSessionCallbackFunction> _activeSessionCallbacks;
+    std::atomic<uint32_t> _mqttSession{0};
+    FngEntityReaders _entityReaders;
+    FngConnectSync _connectSync;
+    String _applyingEntityKey;
+    bool _sendEntityValue(const char *key, const char *value, bool queueable);
     std::map<String, String> _localEntityValues;
+    // Keys the device changed locally this boot (rs command or pushEntity).
+    // init snapshots and /rs/{pin} are different MQTT topics, so after a
+    // reconnect an init generated BEFORE the command can be processed AFTER
+    // it; a locally changed key must never regress to the init baseline, or
+    // entity()/reportAllEntities() republish a pre-command value that
+    // overwrites the newer server state.
+    std::set<String> _locallyDirtyEntities;
     String _currentOrderId;
     String _merchantStatus;
     bool _sessionEndRequested = false;
@@ -1433,8 +1529,10 @@ private:
     bool _deferredCallbacksLoaded = false;
     std::vector<StateRegEntry> _stateCallbacks;
 
+    void markLocalEntityValue(const String &key, const String &value);
     void _applyIdentity(const FirmnginIdentityRecord &identity);
-    void _Debug(String message, bool newLine = true);
+    void _Debug(const char *message, bool newLine = true);
+    void _Debug(const String &message, bool newLine = true);
     bool _networkReady() const;
     // CloudLog sink + per-loop counters. _cloudLogTopic lives as long as the
     // device does (built once in begin()); _cloudLogSent counts lines handed
@@ -1444,6 +1542,14 @@ private:
     String _cloudLogTopic;
     size_t _cloudLogSent = 0;
     unsigned long _cloudLogLastAttemptMs = 0;
+    // Health schedule, its storage source and the one report buffer. The wire
+    // format lives in firmngin_health.cpp; the setting is the firmware's own, so
+    // nothing here is persisted or restored.
+    FngHealthScheduler _health;
+    FirmnginHealthStorageSource _healthStorage;
+    char _healthBuf[FNG_HEALTH_REPORT_MAX] = {};
+    void _processHealth();
+    bool _healthPublish(size_t length);
     bool _linkForced = false;       // linkUp() override active
     bool _linkForcedState = false;  // last linkUp() value
     bool _mqttIsConnected() const;
@@ -1462,34 +1568,38 @@ private:
     void _mqttRxReset(uint8_t which);
 #endif
     bool connectServer();
-    void mqttCallback(char *path, uint8_t *payload, unsigned int length);
-    String getPathPayment(String deviceId);
-    String getPathDispense(String deviceId);
-    String getPathDeviceStatus(String deviceId);
-    String getPathPendingPayment(String deviceId);
-    String getPathPostpaidReady(String deviceId);
-    String getPathMetadataOnPending(String deviceId);
-    String getPathMetadataPostpaidReady(String deviceId);
-    String getPathMetadataOnActiveService(String deviceId);
-    String getPathMetadataOnExpired(String deviceId);
-    String getPathMetadataOnSuccess(String deviceId);
-    String getPathInit(String deviceId);
-    String getPathDisplayPIN(String deviceId);
-    String getPathVerificationResult(String deviceId);
-    String getPathUsageResponse(String deviceId);
-    String getPathLimitExceeded(String deviceId);
-    String getPathNearLimit(String deviceId);
-    String getPathUpdateEntity(String deviceId);
-    String getPathUpdateEntities(String deviceId);
-    String getPathRequestInit(String deviceId);
-    String getPathEntityCommand(String deviceId);
-    String getPathSessionEnd(String deviceId);
-    String getPathPing(String deviceId);
-    String getOTATriggerPath(String deviceId);
+    void _applyConnectOutputs(const String &payload, uint32_t receivedSession);
+    void mqttCallback(char *path, uint8_t *payload, unsigned int length, uint32_t receivedSession);
+    String getPathPayment(const String &deviceId);
+    String getPathDispense(const String &deviceId);
+    String getPathDeviceStatus(const String &deviceId);
+    String getPathPendingPayment(const String &deviceId);
+    String getPathPostpaidReady(const String &deviceId);
+    String getPathMetadataOnPending(const String &deviceId);
+    String getPathMetadataPostpaidReady(const String &deviceId);
+    String getPathMetadataOnActiveService(const String &deviceId);
+    String getPathMetadataOnExpired(const String &deviceId);
+    String getPathMetadataOnSuccess(const String &deviceId);
+    String getPathInit(const String &deviceId);
+    String getPathDisplayPIN(const String &deviceId);
+    String getPathVerificationResult(const String &deviceId);
+    String getPathUsageResponse(const String &deviceId);
+    String getPathLimitExceeded(const String &deviceId);
+    String getPathNearLimit(const String &deviceId);
+    String getPathUpdateEntity(const String &deviceId);
+    String getPathUpdateEntities(const String &deviceId);
+    String getPathRequestInit(const String &deviceId);
+    String getPathEntityCommand(const String &deviceId);
+    String getPathSessionEnd(const String &deviceId);
+    String getPathPing(const String &deviceId);
+    String getOTATriggerPath(const String &deviceId);
     void syncTime();
     void setupLWT();
     uint64_t getTimestampMillis(); // Returns Unix epoch milliseconds, or 0 until system time is valid
     bool publishPayload(const char *path, const char *payload, bool retained = false);
+    // queueable=false is for a sample that describes a moment: replaying it after
+    // a reconnect would report history as the present (device health).
+    bool _publishPayload(const char *path, const char *payload, bool retained, bool queueable);
     bool publishOTAStatus(const char *status, const char *message,
                           const char *artifactId = nullptr, int progressOverride = -1);
     const char *_activeServiceCACert() const;
@@ -1499,8 +1609,10 @@ private:
     bool _initQueue();
     void _shutdownQueue();
     bool _enqueueToQueue(const char *topic, const uint8_t *payload, size_t payloadLen, bool retained);
-    bool _peekQueueHead(String &topic, String &payload, bool &retained);
-    void _dropQueueHead();
+    // corrupt=true only when the record itself is undecodable; a read error
+    // leaves it false so the caller keeps the record for a later pass.
+    bool _peekQueueHead(String &topic, String &payload, bool &retained, bool &corrupt);
+    void _advanceQueueHead();
     void _drainQueue();
     bool _readQueueHeader(uint16_t &head, uint16_t &tail, uint16_t &count);
     bool _writeQueueHeader(uint16_t head, uint16_t tail, uint16_t count);
@@ -1513,6 +1625,7 @@ private:
     bool _persistOtaBootReport();
     bool _clearOtaBootReport();
     int _otaRunningCandidatePartition() const;
+    size_t _otaTrustedKeyList(OtaTrustedKey *out) const;
     void runActiveSessionHandlers();
     void setMerchantStatus(const String &status);
     void setCurrentOrder(const String &orderId);
