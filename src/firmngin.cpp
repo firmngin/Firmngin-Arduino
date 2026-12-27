@@ -2787,13 +2787,11 @@ void Firmngin::mqttCallback(char *path, uint8_t *payload, unsigned int length, u
         }
     }
 
-    if ((stateType == "ur" || stateType == "le" || stateType == "nl") && (_usagesCallback || !_usageCallbacks.empty()))
+    if (stateType == "ur" && (_usagesCallback || !_usageCallbacks.empty()))
     {
         Usages u(payloadStr);
         if (u.isValid())
         {
-            u.setNearLimit(stateType == "nl");
-            u.setLimitExceeded(stateType == "le");
             if (_usagesCallback)
             {
                 _usagesCallback(u);

@@ -21,8 +21,16 @@ const char *password = "YOUR_PASSWORD";
 
 Firmngin fngin(DEVICE_ID, DEVICE_KEY);
 
-unsigned long lastBatchPush = 0;
-const unsigned long batchInterval = 5000; // Push batch every 5 seconds
+const char *entityKeys[] = {"10", "20", "pressure", "light", "status"};
+String lastPushed[5];
+bool initReceived = false;
+bool initialPush = true;
+
+ON_INIT(init) {
+  if (!init.isValid()) return;
+  initReceived = true;
+  initialPush = true;
+}
 
 void setup()
 {
@@ -48,9 +56,7 @@ void loop()
 {
   fngin.loop();
 
-  // Push batch state every 5 seconds
-  if (millis() - lastBatchPush >= batchInterval) {
-    lastBatchPush = millis();
+  if (!initReceived) return;
 
     // Simulate sensor readings
     int temperature = random(20, 30);
@@ -69,6 +75,7 @@ void loop()
     if (sent) {
       Serial.println("Batch state sent successfully!");
     }
+  }
 
     delay(1000);
 

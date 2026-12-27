@@ -67,22 +67,24 @@ void loop() {
   while (gpsSerial.available())
     gps.encode(gpsSerial.read());
 
-  // Publish location every publishInterval
-  if (millis() - lastPublish >= publishInterval) {
-    lastPublish = millis();
+  if (!initReceived || !gps.location.isValid()) return;
 
-    if (gps.location.isValid()) {
-      fngin.pushLocation()
-        .lat(gps.location.lat())
-        .lon(gps.location.lng());
+  // Compare the same six decimals that are sent to the backend.
+  String lat(gps.location.lat(), 6);
+  String lon(gps.location.lng(), 6);
+  char buffer[192];
+  firmngin_json::ArrayBuilder batch(buffer, sizeof(buffer));
+  batch.reset();
 
-      Serial.print("Location sent: ");
-      Serial.print(gps.location.lat(), 6);
-      Serial.print(", ");
-      Serial.println(gps.location.lng(), 6);
-    } else {
-      Serial.print("No GPS fix. Satellites: ");
-      Serial.println(gps.satellites.value());
-    }
+  // The backend keeps the last entity state. Periodic heartbeats cost usage.
+  if (lat != lastPushedLat && !batch.add("lat", lat.c_str())) return;
+  if (lon != lastPushedLon && !batch.add("lon", lon.c_str())) return;
+  if (batch.count() > 0 && fngin.updateEntities(batch.build())) {
+    lastPushedLat = lat;
+    lastPushedLon = lon;
+    Serial.print("Location sent: ");
+    Serial.print(lat);
+    Serial.print(", ");
+    Serial.println(lon);
   }
 }
