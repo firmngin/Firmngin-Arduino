@@ -1,6 +1,11 @@
 #include "firmngin.h"
+#include "session_delivery.h"
 
-#if defined(ESP32)
+#if defined(ARDUINO)
+#include <WiFi.h>
+#endif
+
+#if defined(ESP_PLATFORM)
 #include <esp_netif.h>
 #include <string.h>
 #include <stdlib.h>
@@ -8,6 +13,9 @@
 struct FirmnginMqttPacket
 {
     uint8_t which;
+    uint32_t session;
+    uint32_t receivedMs;
+    bool retained;
     char *topic;
     uint8_t *data;
     unsigned len;
@@ -22,6 +30,12 @@ struct MqttStartOpts
     const char *pass;
     const char *willTopic;
     const char *willMsg;
+    // willRetain keeps the user-supplied MQTT client's will retained as before.
+    // The platform client leaves this false: the broker replays a retained LWT to
+    // every new subscription (/d/+ /lwt), and firmnginbe re-subscribes on each
+    // connect, which bills one MQTT message per device per restart.
+    bool willRetain;
+    bool cleanSession;
     bool tls;
     bool insecure;
     const char *ca;
@@ -44,7 +58,7 @@ static esp_mqtt_client_handle_t startMqtt(const MqttStartOpts &opt, void *arg)
     const bool verify = opt.tls && !opt.insecure && opt.ca != nullptr && opt.ca[0] != '\0';
     const bool clientAuth = opt.tls && opt.cert != nullptr && opt.key != nullptr && opt.cert[0] != '\0' && opt.key[0] != '\0';
 
-#if ESP_ARDUINO_VERSION_MAJOR >= 3
+#if !defined(ARDUINO) || (defined(ESP_ARDUINO_VERSION_MAJOR) && ESP_ARDUINO_VERSION_MAJOR >= 3)
     cfg.broker.address.hostname = opt.host;
     cfg.broker.address.port = opt.port;
     cfg.broker.address.transport = opt.tls ? MQTT_TRANSPORT_OVER_SSL : MQTT_TRANSPORT_OVER_TCP;
@@ -62,8 +76,8 @@ static esp_mqtt_client_handle_t startMqtt(const MqttStartOpts &opt, void *arg)
     cfg.session.last_will.topic = opt.willTopic;
     cfg.session.last_will.msg = opt.willMsg;
     cfg.session.last_will.qos = 1;
-    cfg.session.last_will.retain = 1;
-    cfg.session.disable_clean_session = true;
+    cfg.session.last_will.retain = opt.willRetain ? 1 : 0;
+    cfg.session.disable_clean_session = !opt.cleanSession;
     cfg.session.keepalive = opt.keepalive;
     cfg.buffer.size = opt.bufferSize;
     cfg.buffer.out_size = opt.bufferSize;
@@ -79,8 +93,8 @@ static esp_mqtt_client_handle_t startMqtt(const MqttStartOpts &opt, void *arg)
     cfg.lwt_topic = opt.willTopic;
     cfg.lwt_msg = opt.willMsg;
     cfg.lwt_qos = 1;
-    cfg.lwt_retain = 1;
-    cfg.disable_clean_session = 1;
+    cfg.lwt_retain = opt.willRetain ? 1 : 0;
+    cfg.disable_clean_session = !opt.cleanSession;
     cfg.keepalive = opt.keepalive;
     cfg.buffer_size = opt.bufferSize;
     cfg.out_buffer_size = opt.bufferSize;
@@ -109,8 +123,12 @@ static esp_mqtt_client_handle_t startMqtt(const MqttStartOpts &opt, void *arg)
 
 bool Firmngin::_networkReady() const
 {
+    if (_linkForced)
+        return _linkForcedState;
+#if defined(ARDUINO)
     if (WiFi.status() == WL_CONNECTED)
         return true;
+#endif
     esp_netif_t *eth = esp_netif_get_handle_from_ifkey("ETH_DEF");
     if (eth == nullptr)
         return false;
@@ -167,7 +185,7 @@ void Firmngin::_mqttPost(uint8_t which, const char *topic, const uint8_t *data, 
     {
         _msgDroppedCount = _msgDroppedCount + 1;
         if (_debug)
-            Serial.printf("[FNG-E%d] Messages queue alloc failed, dropped message to %s\n", FMSG_ERR_BUFFER_OVERFLOW, topic);
+            Console.printf("[FNG-E%d] Messages queue alloc failed, dropped message to %s\n", FNG_ERR_BUFFER_OVERFLOW, topic);
         return;
     }
     size_t topicLen = strlen(topic);
@@ -180,12 +198,15 @@ void Firmngin::_mqttPost(uint8_t which, const char *topic, const uint8_t *data, 
         free(msg);
         _msgDroppedCount = _msgDroppedCount + 1;
         if (_debug)
-            Serial.printf("[FNG-E%d] Messages queue alloc failed, dropped message to %s\n", FMSG_ERR_BUFFER_OVERFLOW, topic);
+            Console.printf("[FNG-E%d] Messages queue alloc failed, dropped message to %s\n", FNG_ERR_BUFFER_OVERFLOW, topic);
         return;
     }
     memcpy(msg->topic, topic, topicLen + 1);
     if (len > 0)
         memcpy(msg->data, data, len);
+    msg->session = _mqttSession.load();
+    msg->receivedMs = fng_now_ms();
+    msg->retained = _rxRetained[which];
     msg->which = which;
     msg->len = len;
     if (xQueueSend(_mqttInbox, &msg, 0) != pdTRUE)
@@ -195,8 +216,8 @@ void Firmngin::_mqttPost(uint8_t which, const char *topic, const uint8_t *data, 
         free(msg);
         _msgDroppedCount = _msgDroppedCount + 1;
         if (_debug)
-            Serial.printf("[FNG-E%d] Messages queue full, dropped message to %s (total dropped: %u)\n", 
-                FMSG_ERR_QUEUE_FULL, topic, static_cast<unsigned int>(_msgDroppedCount));
+            Console.printf("[FNG-E%d] Messages queue full, dropped message to %s (total dropped: %u)\n",
+                FNG_ERR_QUEUE_FULL, topic, static_cast<unsigned int>(_msgDroppedCount));
     }
 }
 
@@ -215,8 +236,18 @@ void Firmngin::_subscribePlatform()
     esp_mqtt_client_subscribe(_mqtt, topic, 1);
     snprintf(topic, sizeof(topic), "/d/%s/rs/+", _deviceId);
     esp_mqtt_client_subscribe(_mqtt, topic, 1);
+    if (_gatewayEnabled) {
+        snprintf(topic, sizeof(topic), "/d/%s/gw/routes", _deviceId);
+        esp_mqtt_client_subscribe(_mqtt, topic, fng_gateway::qos);
+        snprintf(topic, sizeof(topic), "/d/%s/gw/command", _deviceId);
+        esp_mqtt_client_subscribe(_mqtt, topic, fng_gateway::qos);
+    }
     const char *online = "1";
-    esp_mqtt_client_enqueue(_mqtt, _mqttWillTopic.c_str(), online, 1, 1, 1, true);
+    // retain = 0 on purpose: a retained LWT is replayed to every new subscriber,
+    // and firmnginbe subscribes /d/+ /lwt again on each connect (clean session).
+    // Each replay is a delivered message billed to the device owner. Availability
+    // is owned by the broker's client.connected/disconnected webhooks instead.
+    esp_mqtt_client_enqueue(_mqtt, _mqttWillTopic.c_str(), online, 1, 1, 0, true);
     _mqttHelloPending = true;
 }
 
@@ -230,7 +261,7 @@ void Firmngin::_userMqttResubscribe()
         if (xSemaphoreTake(_mqttLock, pdMS_TO_TICKS(5000)) != pdTRUE)
         {
             if (_debug)
-                Serial.printf("[FNG-E%d] Device busy: incoming messages not restored after reconnect (timeout)\n", FMSG_ERR_MUTEX_TIMEOUT);
+                Console.printf("[FNG-E%d] Device busy: incoming messages not restored after reconnect (timeout)\n", FNG_ERR_MUTEX_TIMEOUT);
             return;
         }
     }
@@ -255,14 +286,16 @@ void Firmngin::_onMqttEvent(esp_mqtt_event_handle_t event)
             _msgUserReconnects = _msgUserReconnects + 1;
             _userMqttResubscribe();
             if (_debug)
-                Serial.println("[FNG] User server connected");
+                Console.println("[FNG] User server connected");
         }
         else
         {
-            _mqttUp = true;
             _msgPlatformReconnects = _msgPlatformReconnects + 1;
             _msgReconnectBackoff = _msgReconnectBackoffMin;
+            ++_mqttSession;
+            _mqttRxReset(0);
             _subscribePlatform();
+            _mqttUp = true;
         }
         return;
     }
@@ -272,16 +305,17 @@ void Firmngin::_onMqttEvent(esp_mqtt_event_handle_t event)
         {
             _userMqttUp = false;
             if (_debug)
-                Serial.println("[FNG] User server disconnected");
+                Console.println("[FNG] User server disconnected");
         }
         else
         {
             _mqttUp = false;
-            _msgLastReconnectMs = millis();
+            _gatewaySynced = false;
+            _msgLastReconnectMs = fng_now_ms();
             if (_msgReconnectBackoff < _msgReconnectBackoffMax)
-                _msgReconnectBackoff = min(_msgReconnectBackoff * 2, _msgReconnectBackoffMax);
+                _msgReconnectBackoff = (_msgReconnectBackoff * 2 > _msgReconnectBackoffMax) ? _msgReconnectBackoffMax : _msgReconnectBackoff * 2;
             if (_debug)
-                Serial.printf("[FNG] Platform server disconnected (backoff: %lus)\n", _msgReconnectBackoff / 1000);
+                Console.printf("[FNG] Platform server disconnected (backoff: %lus)\n", _msgReconnectBackoff / 1000);
         }
         return;
     }
@@ -290,43 +324,43 @@ void Firmngin::_onMqttEvent(esp_mqtt_event_handle_t event)
         if (event->error_handle == nullptr)
         {
             if (_debug)
-                Serial.printf("[FNG-E%d] Connection error (unknown)\n", FMSG_ERR_UNKNOWN);
+                Console.printf("[FNG-E%d] Connection error (unknown)\n", FNG_ERR_UNKNOWN);
             return;
         }
-        
+
         const char *clientType = user ? "User" : "Platform";
-        
+
         switch (event->error_handle->error_type)
         {
         case MQTT_ERROR_TYPE_TCP_TRANSPORT:
             if (_debug)
-                Serial.printf("[FNG-E%d] %s: TCP transport error\n", FMSG_ERR_TCP_CONNECT, clientType);
+                Console.printf("[FNG-E%d] %s: TCP transport error\n", FNG_ERR_TCP_CONNECT, clientType);
             break;
         case MQTT_ERROR_TYPE_CONNECTION_REFUSED:
             if (_debug)
-                Serial.printf("[FNG-E%d] %s: Connection refused (code: %d)\n", 
-                    FMSG_ERR_CONN_REFUSED, clientType, 
+                Console.printf("[FNG-E%d] %s: Connection refused (code: %d)\n",
+                    FNG_ERR_CONN_REFUSED, clientType,
                     static_cast<int>(event->error_handle->connect_return_code));
             break;
         default:
             if (event->error_handle->esp_tls_last_esp_err != 0)
             {
                 if (_debug)
-                    Serial.printf("[FNG-E%d] %s: TLS error (0x%x)\n", 
-                        FMSG_ERR_TLS_HANDSHAKE, clientType,
+                    Console.printf("[FNG-E%d] %s: TLS error (0x%x)\n",
+                        FNG_ERR_TLS_HANDSHAKE, clientType,
                         event->error_handle->esp_tls_last_esp_err);
             }
             else if (event->error_handle->esp_tls_stack_err != 0)
             {
                 if (_debug)
-                    Serial.printf("[FNG-E%d] %s: TLS cert verify failed (0x%x)\n", 
-                        FMSG_ERR_TLS_CERT_VERIFY, clientType,
+                    Console.printf("[FNG-E%d] %s: TLS cert verify failed (0x%x)\n",
+                        FNG_ERR_TLS_CERT_VERIFY, clientType,
                         event->error_handle->esp_tls_stack_err);
             }
             else
             {
                 if (_debug)
-                    Serial.printf("[FNG-E%d] %s: Connection error\n", FMSG_ERR_UNKNOWN, clientType);
+                    Console.printf("[FNG-E%d] %s: Connection error\n", FNG_ERR_UNKNOWN, clientType);
             }
             break;
         }
@@ -343,14 +377,19 @@ void Firmngin::_onMqttEvent(esp_mqtt_event_handle_t event)
     if (offset == 0)
     {
         _mqttRxReset(which);
+        _rxRetained[which] = event->retain != 0;
         if (event->topic == nullptr || event->topic_len <= 0 || total < 0)
             return;
-        if (total > 4096)
+        char routeTopic[128];
+        snprintf(routeTopic, sizeof(routeTopic), "/d/%s/gw/routes", _deviceId);
+        const bool gatewayRoutes = !user && _gatewayEnabled && static_cast<size_t>(event->topic_len) == strlen(routeTopic) && memcmp(event->topic, routeTopic, event->topic_len) == 0;
+        const int payloadLimit = gatewayRoutes ? FNG_GATEWAY_ROUTES_PAYLOAD_MAX : FNG_MQTT_PAYLOAD_MAX;
+        if (total > payloadLimit)
         {
             _msgDroppedCount = _msgDroppedCount + 1;
             if (_debug)
-                Serial.printf("[FNG-E%d] Message too large: %d bytes (max 4096), dropped\n", 
-                    FMSG_ERR_MESSAGE_TOO_LARGE, total);
+                Console.printf("[FNG-E%d] Message too large: %d bytes (max %d), dropped\n",
+                    FNG_ERR_MESSAGE_TOO_LARGE, total, payloadLimit);
             return;
         }
         _rxTopic[which] = static_cast<char *>(malloc(static_cast<size_t>(event->topic_len) + 1));
@@ -397,8 +436,10 @@ void Firmngin::_drainMqttInbox()
         {
             if (msg != nullptr)
             {
-                if (msg->which == 0 && msg->topic != nullptr)
-                    mqttCallback(msg->topic, reinterpret_cast<byte *>(msg->data), msg->len);
+                if (msg->which == 0 && msg->topic != nullptr &&
+                    fng_session::deliver(msg->topic, msg->retained, msg->session, _mqttSession.load(),
+                                         _mqttUp.load(), static_cast<uint32_t>(fng_now_ms() - msg->receivedMs)))
+                    mqttCallback(msg->topic, msg->data, msg->len, msg->session);
                 else if (msg->which == 1 && _userMqttCallback && msg->topic != nullptr)
                     _userMqttCallback(msg->topic, msg->data, msg->len);
                 free(msg->topic);
@@ -408,6 +449,29 @@ void Firmngin::_drainMqttInbox()
         }
     }
     _mqttAfterConnect();
+    if (_mqttUp && !_mqttHelloPending)
+    {
+        const uint32_t session = _mqttSession.load();
+        const uint32_t now = fng_now_ms();
+        if (!_entityReaders.due(session, now)) return;
+        if (!_connectSync.restoresOutputs())
+        {
+            _entityReaders.batch<FNG_BATCH_BUFFER_SIZE>(session, now, getTimestampMillis(),
+                [this](const FngText &key, const FngText &value) {
+                    markLocalEntityValue(key, value);
+                },
+                [this, session](const char *packet) {
+                    if (!_mqttIsConnected() || session != _mqttSession.load() || !_topicUpdateEntities.length())
+                        return false;
+                    return _publishPayload(_topicUpdateEntities.c_str(), packet, false, false);
+                });
+            return;
+        }
+        FngText key, value;
+        if (_entityReaders.next(session, now, key, value) &&
+            _mqttIsConnected() && session == _mqttSession.load())
+            _sendEntityValue(key.c_str(), value.c_str(), false);
+    }
 }
 
 void Firmngin::_mqttAfterConnect()
@@ -415,10 +479,24 @@ void Firmngin::_mqttAfterConnect()
     if (!_mqttUp || !_mqttHelloPending)
         return;
     _mqttHelloPending = false;
+    // Authenticated platform MQTT session is up: the broker accepted the
+    // device credentials (CONNACK) and the platform subscriptions and online
+    // LWT were issued. Latched for this boot so a later brief disconnect cannot
+    // block OTA confirmation.
+    _mqttServerReached.store(true);
     if (_debug)
-        Serial.println("Successfully connected");
+        Console.println("Successfully connected");
+    const uint32_t session = _mqttSession.load();
     syncFirmwareInfo();
+    if (!_mqttUp || session != _mqttSession.load()) return;
+    const uint32_t now = fng_now_ms();
+    _entityReaders.connected(session, now);
+    _connectSync.connected(session, now);
     requestInit();
+    // Health reporting starts a new window on every reconnect: the dashboard sees
+    // a fresh report instead of waiting out an interval that partly ran offline.
+    _health.linkUp();
+    _gatewayConnected();
     if (_queueEnabled && _queueFileReady && _queueCount > 0)
     {
         _lastQueueDrainMs = 0;
@@ -470,18 +548,23 @@ bool Firmngin::connectServer()
 {
     if (!_securityReady)
     {
-        Serial.println("ERROR: secure initialization is incomplete; server connection blocked");
+        Console.println("ERROR: secure initialization is incomplete; server connection blocked");
         return false;
     }
     if (_mqtt != nullptr)
         return _mqttUp;
 
     _ensureMqttInbox();
-    _mqttWillTopic = String("/d/") + _deviceId + "/lwt";
+    char willTopic[FNG_TOPIC_MAX];
+    if (!fng_topic(willTopic, sizeof(willTopic), "d", _deviceId, "lwt"))
+        return false;
+    _mqttWillTopic = willTopic;
 
     MqttStartOpts opt = {};
     opt.host = _mqttServer.c_str();
     opt.port = static_cast<uint32_t>(_mqttPort);
+    // Only the platform client drops broker backlog on reconnect.
+    opt.cleanSession = true;
     opt.clientId = _deviceId;
     opt.user = _deviceId;
     opt.pass = _deviceKey;
@@ -492,24 +575,27 @@ bool Firmngin::connectServer()
     opt.ca = _caCert;
     opt.cert = _clientCert;
     opt.key = _privateKey;
-    opt.keepalive = 15;
+    // The broker drops a silent link after 1.5x keepalive (~15 s) and fires the
+    // client.disconnected webhook that owns availability, so 10 s bounds how
+    // long an unpowered or unplugged device can still read as online.
+    opt.keepalive = 10;
     opt.bufferSize = 2048;
 
-    Serial.println("Connecting to server...");
+    Console.println("Connecting to server...");
     _mqtt = startMqtt(opt, this);
     if (_mqtt == nullptr)
     {
-        Serial.println("Failed to start server client");
+        Console.println("Failed to start server client");
         return false;
     }
 
-    unsigned long start = millis();
-    while (millis() - start < 10000)
+    unsigned long start = fng_now_ms();
+    while (fng_now_ms() - start < 10000)
     {
         _drainMqttInbox();
         if (_mqttUp && !_mqttHelloPending)
             return true;
-        delay(20);
+        fng_delay_ms(20);
     }
     _drainMqttInbox();
     if (!_mqttUp)
@@ -532,7 +618,7 @@ void Firmngin::mqttClientSetInsecure(bool insecure)
         return;
     _userMqttInsecure = insecure;
     if (insecure)
-        Serial.println("WARNING: user server client TLS verification explicitly disabled");
+        Console.println("WARNING: user server client TLS verification explicitly disabled");
 }
 
 bool Firmngin::mqttClientBegin(const char *host, uint16_t port,
@@ -559,7 +645,7 @@ bool Firmngin::mqttClientBegin(const char *host, uint16_t port,
         _userMqttBufferSize = 128;
     if (tls && _userMqttCa.length() == 0 && !_userMqttInsecure)
     {
-        Serial.println("ERROR: user server TLS needs a CA, or mqttClientSetInsecure(true)");
+        Console.println("ERROR: user server TLS needs a CA, or mqttClientSetInsecure(true)");
         return false;
     }
     _ensureMqttInbox();
@@ -572,6 +658,7 @@ bool Firmngin::mqttClientBegin(const char *host, uint16_t port,
     opt.pass = _userMqttPass.length() > 0 ? _userMqttPass.c_str() : nullptr;
     opt.willTopic = _userMqttWillTopic.length() > 0 ? _userMqttWillTopic.c_str() : nullptr;
     opt.willMsg = _userMqttWillMsg.c_str();
+    opt.willRetain = true;
     opt.tls = _userMqttTls;
     opt.insecure = _userMqttCa.length() == 0 && _userMqttInsecure;
     opt.ca = _userMqttCa.length() > 0 ? _userMqttCa.c_str() : nullptr;
@@ -595,11 +682,11 @@ bool Firmngin::mqttClientSubscribe(const char *topic, int qos)
         if (xSemaphoreTake(_mqttLock, pdMS_TO_TICKS(5000)) != pdTRUE)
         {
             if (_debug)
-                Serial.printf("[FNG-E%d] Device busy: incoming messages not set up (timeout)\n", FMSG_ERR_MUTEX_TIMEOUT);
+                Console.printf("[FNG-E%d] Device busy: incoming messages not set up (timeout)\n", FNG_ERR_MUTEX_TIMEOUT);
             return false;
         }
     }
-    _userMqttSubs.push_back({String(topic), qos});
+    _userMqttSubs.push_back({FngText(topic), qos});
     if (_mqttLock != nullptr)
         xSemaphoreGive(_mqttLock);
     if (_userMqtt != nullptr && _userMqttUp)
@@ -657,7 +744,7 @@ void Firmngin::resetMessageStats()
 
 bool Firmngin::_networkReady() const
 {
-    return false;
+    return _linkForced && _linkForcedState;
 }
 
 bool Firmngin::_mqttIsConnected() const { return false; }

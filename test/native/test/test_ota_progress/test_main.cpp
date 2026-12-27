@@ -4,21 +4,23 @@
 
 void test_ota_progress_status_mapping()
 {
-    TEST_ASSERT_EQUAL_INT(5, firmngin_normalize_ota_progress("checking", nullptr));
-    TEST_ASSERT_EQUAL_INT(25, firmngin_normalize_ota_progress("downloading", nullptr));
-    TEST_ASSERT_EQUAL_INT(100, firmngin_normalize_ota_progress("installed", nullptr));
-    TEST_ASSERT_EQUAL_INT(0, firmngin_normalize_ota_progress("failed", nullptr));
+    TEST_ASSERT_EQUAL_INT(5, fng_normalize_ota_progress("checking", nullptr));
+    TEST_ASSERT_EQUAL_INT(25, fng_normalize_ota_progress("downloading", nullptr));
+    TEST_ASSERT_EQUAL_INT(100, fng_normalize_ota_progress("installed", nullptr));
+    TEST_ASSERT_EQUAL_INT(99, fng_normalize_ota_progress("boot_pending", nullptr));
+    TEST_ASSERT_EQUAL_INT(100, fng_normalize_ota_progress("confirmed", nullptr));
+    TEST_ASSERT_EQUAL_INT(0, fng_normalize_ota_progress("failed", nullptr));
 }
 
 void test_ota_progress_message_override()
 {
-    TEST_ASSERT_EQUAL_INT(42, firmngin_normalize_ota_progress("downloading", "progress 42%"));
-    TEST_ASSERT_EQUAL_INT(100, firmngin_normalize_ota_progress("downloading", "progress 150%"));
+    TEST_ASSERT_EQUAL_INT(42, fng_normalize_ota_progress("downloading", "progress 42%"));
+    TEST_ASSERT_EQUAL_INT(100, fng_normalize_ota_progress("downloading", "progress 150%"));
 }
 
 void test_ota_progress_case_insensitive()
 {
-    TEST_ASSERT_EQUAL_INT(95, firmngin_normalize_ota_progress("VERIFYING", nullptr));
+    TEST_ASSERT_EQUAL_INT(95, fng_normalize_ota_progress("VERIFYING", nullptr));
 }
 
 void setUp(void) {}

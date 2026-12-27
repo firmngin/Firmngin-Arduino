@@ -1,569 +1,495 @@
 #include "firmngin.h"
 #include "hmac.h"
-#include "ota_progress.h"
-
-#if defined(ESP32)
-#include <Update.h>
+#include "http_response.h"
+#include "ota_manifest.h"
+#include "ota_status.h"
+#include "ota_transfer.h"
+#include <new>
+#if defined(ESP_PLATFORM)
+#include <esp_chip_info.h>
+#include <esp_idf_version.h>
+#include <esp_ota_ops.h>
+#if defined(__has_include)
+#if __has_include(<esp_bootloader_desc.h>)
+#include <esp_bootloader_desc.h>
+#define FNG_OTA_HAS_BOOTLOADER_DESC 1
 #endif
+#endif
+#endif
+#ifndef FNG_OTA_HAS_BOOTLOADER_DESC
+#define FNG_OTA_HAS_BOOTLOADER_DESC 0
+#endif
+
+namespace
+{
+#if defined(ESP_PLATFORM)
+const char *otaChipModelName(esp_chip_model_t model)
+{
+    // Enum values are the ABI-stable esp_chip_model_t esptool ids.
+    switch (static_cast<int>(model))
+    {
+    case 1: return "ESP32";
+    case 2: return "ESP32-S2";
+    case 5: return "ESP32-C3";
+    case 9: return "ESP32-S3";
+    case 12: return "ESP32-C2";
+    case 13: return "ESP32-C6";
+    case 16: return "ESP32-H2";
+    case 18: return "ESP32-P4";
+    case 20: return "ESP32-C61";
+    case 23: return "ESP32-C5";
+    case 25: return "ESP32-H21";
+    case 28: return "ESP32-H4";
+    case 999: return "POSIX";
+    default: return "ESP32";
+    }
+}
+
+void otaCollectInventory(char *slot, size_t slotCap, char *hardware, size_t hardwareCap,
+                         char *bootloader, size_t bootloaderCap)
+{
+    slot[0] = hardware[0] = bootloader[0] = '\0';
+    const esp_partition_t *running = esp_ota_get_running_partition();
+    if (running != nullptr && running->label[0] != '\0')
+        fng_ota_copy_bounded(slot, slotCap, running->label);
+    esp_chip_info_t info;
+    memset(&info, 0, sizeof(info));
+    esp_chip_info(&info);
+    snprintf(hardware, hardwareCap, "%s rev%u", otaChipModelName(info.model),
+             static_cast<unsigned>(info.revision));
+#if FNG_OTA_HAS_BOOTLOADER_DESC
+    esp_bootloader_desc_t desc;
+    memset(&desc, 0, sizeof(desc));
+    if (esp_ota_get_bootloader_description(nullptr, &desc) == ESP_OK && desc.idf_ver[0] != '\0')
+    {
+        char idf[sizeof(desc.idf_ver) + 1];
+        memcpy(idf, desc.idf_ver, sizeof(desc.idf_ver));
+        idf[sizeof(desc.idf_ver)] = '\0';
+        fng_ota_copy_bounded(bootloader, bootloaderCap, idf);
+        return;
+    }
+#endif
+    snprintf(bootloader, bootloaderCap, "IDF %d.%d.%d", ESP_IDF_VERSION_MAJOR,
+             ESP_IDF_VERSION_MINOR, ESP_IDF_VERSION_PATCH);
+}
+#endif
+}
 
 void Firmngin::setOTABaseURL(const char *baseURL)
 {
     _otaBaseUrl = baseURL != nullptr ? baseURL : "";
 }
 
-void Firmngin::setEnableOTA(bool enabled)
+void Firmngin::setOTAFirmwarePublicKey(const char *publicKeyPem, const char *keyId)
 {
-    _otaEnabled = enabled;
+    _otaFirmwareKeyId = keyId != nullptr ? keyId : "";
+    // Fail closed: never trust the PEM under an id the caller did not name.
+    const bool keyIdValid = _otaFirmwareKeyId.length() > 0 &&
+                            _otaFirmwareKeyId.length() <= FNG_OTA_TRUSTED_KEY_ID_MAX;
+    _otaFirmwarePublicKey = keyIdValid && publicKeyPem != nullptr ? publicKeyPem : "";
 }
 
-void Firmngin::enableOTA(bool enabled)
+void Firmngin::setOtaTrustedKeys(const OtaTrustedKey *keys, size_t count)
 {
-    setEnableOTA(enabled);
+    _otaTrustedKeyCount = 0;
+    for (size_t i = 0; i < FNG_OTA_MAX_EXTRA_TRUSTED_KEYS; ++i)
+    {
+        _otaTrustedKeyIds[i] = "";
+        _otaTrustedKeyPems[i] = "";
+    }
+    if (keys == nullptr || count == 0)
+        return;
+    for (size_t i = 0; i < count && _otaTrustedKeyCount < FNG_OTA_MAX_EXTRA_TRUSTED_KEYS; ++i)
+    {
+        if (keys[i].keyId == nullptr || keys[i].publicKeyPem == nullptr)
+            continue;
+        const FngText keyId(keys[i].keyId);
+        const FngText pem(keys[i].publicKeyPem);
+        if (keyId.length() == 0 || keyId.length() > FNG_OTA_TRUSTED_KEY_ID_MAX ||
+            pem.length() == 0 || pem.length() > FNG_OTA_TRUSTED_KEY_PEM_MAX)
+            continue;
+        _otaTrustedKeyIds[_otaTrustedKeyCount] = keyId;
+        _otaTrustedKeyPems[_otaTrustedKeyCount] = pem;
+        ++_otaTrustedKeyCount;
+    }
 }
 
-bool Firmngin::otaHTTPGet(const char *path, const char *queryParams, String &responseBody)
+size_t Firmngin::_otaTrustedKeyList(OtaTrustedKey *out) const
 {
-    String fullPath = String(path);
-    if (queryParams != nullptr && strlen(queryParams) > 0)
+    if (out == nullptr)
+        return 0;
+    size_t count = 0;
+    out[count].keyId = _otaFirmwareKeyId.c_str();
+    out[count].publicKeyPem = _otaFirmwarePublicKey.c_str();
+    ++count;
+    for (size_t i = 0; i < _otaTrustedKeyCount && count < FNG_OTA_MAX_TRUSTED_KEYS; ++i)
     {
-        fullPath += "?";
-        fullPath += queryParams;
+        out[count].keyId = _otaTrustedKeyIds[i].c_str();
+        out[count].publicKeyPem = _otaTrustedKeyPems[i].c_str();
+        ++count;
     }
+    return count;
+}
 
-    String url = _otaBaseUrl + fullPath;
+void Firmngin::setEnableOTA(bool enabled) { _otaEnabled = enabled; }
+void Firmngin::enableOTA(bool enabled) { setEnableOTA(enabled); }
 
-    unsigned long ts = time(nullptr);
-    String message = String(_deviceId) + "." + String(ts) + ".GET." + fullPath;
-    const char *activeServiceCA = _activeServiceCACert();
+void Firmngin::setOtaHealthCheck(OtaHealthCheck check, void *ctx)
+{
+    _otaHealthCheck = check;
+    _otaHealthCtx = ctx;
+}
 
-#if defined(ESP32)
-    HTTPClient http;
-#if defined(ESP32)
-    WiFiClientSecure otaClient;
-    if (_insecure)
+bool Firmngin::otaHTTPGet(const char *path, const char *queryParams, FngText &responseBody)
+{
+    FngText fullPath = path;
+    if (queryParams != nullptr && queryParams[0] != '\0')
+        fullPath += FngText("?") + queryParams;
+    const FngText url = _otaBaseUrl + fullPath;
+    if (!fng_startsWith(url, "https://"))
     {
-        otaClient.setInsecure();
-    }
-    else
-    {
-        if (activeServiceCA == nullptr)
-        {
-            publishOTAStatus("failed", "Service CA certificate is not configured");
-            return false;
-        }
-        otaClient.setCACert(activeServiceCA);
-    }
-    if (_clientCert != nullptr)
-        otaClient.setCertificate(_clientCert);
-    if (_privateKey != nullptr)
-        otaClient.setPrivateKey(_privateKey);
-#endif
-    if (!http.begin(otaClient, url))
-    {
-        publishOTAStatus("failed", "Manifest HTTP client initialization failed");
+        publishOTAStatus("failed", "OTA requires HTTPS");
         return false;
     }
-    http.addHeader("X-Device-ID", String(_deviceId));
-    http.addHeader("X-Device-Timestamp", String(ts));
-    http.addHeader("X-Device-Signature", firmngin_hmac_sha256_hex(_deviceKey, message.c_str()));
-    http.addHeader("Accept", "application/json");
-
-    int httpCode = http.GET();
-    bool ok = (httpCode == HTTP_CODE_OK);
-    if (ok)
-        responseBody = http.getString();
-    else
+    const char *ca = _activeServiceCACert();
+    const char *securityError = fng_http_security_error(_insecure, ca != nullptr,
+                                                            fng_http_insecure_supported());
+    if (securityError != nullptr)
     {
-        _Debug("OTA HTTP " + String(httpCode) + ": " + url);
-        _Debug("OTA HTTP error: " + http.errorToString(httpCode));
-        String errorMessage = "Manifest request failed (HTTP " + String(httpCode) + ")";
-        publishOTAStatus("failed", errorMessage.c_str());
+        publishOTAStatus("failed", securityError);
+        return false;
     }
-
-    http.end();
+    auto config = fng_http_config(url.c_str(), ca, _clientCert, _privateKey, _insecure);
+    config.disable_auto_redirect = true;
+    auto client = esp_http_client_init(&config);
+    if (!client)
+    {
+        publishOTAStatus("failed", "Manifest HTTP client initialization failed", nullptr, -1,
+                         FNG_OTA_CODE_HTTP_ERROR);
+        return false;
+    }
+    const unsigned long timestamp = time(nullptr);
+    char ts[24];
+    snprintf(ts, sizeof(ts), "%lu", timestamp);
+    const FngText signature = fng_ota_signature(_deviceId, _deviceKey, fullPath.c_str(), timestamp);
+    const bool opened =
+        esp_http_client_set_header(client, "X-Device-ID", _deviceId) == ESP_OK &&
+        esp_http_client_set_header(client, "X-Device-Timestamp", ts) == ESP_OK &&
+        esp_http_client_set_header(client, "X-Device-Signature", signature.c_str()) == ESP_OK &&
+        esp_http_client_set_header(client, "Accept", "application/json") == ESP_OK &&
+        esp_http_client_open(client, 0) == ESP_OK &&
+        esp_http_client_fetch_headers(client) >= 0 &&
+        esp_http_client_get_status_code(client) == 200;
+    bool ok = false;
+    if (opened)
+    {
+        ok = fng_read_http_body(
+            [client](char *data, size_t capacity) { return esp_http_client_read(client, data, capacity); },
+            [client]() { return esp_http_client_is_complete_data_received(client); },
+            responseBody, 2048) == FirmnginHttpBodyResult::Complete;
+    }
+    esp_http_client_cleanup(client);
+    if (!ok)
+        publishOTAStatus("failed", "Manifest request failed or response incomplete/too large", nullptr,
+                         -1, FNG_OTA_CODE_HTTP_ERROR);
     return ok;
-#else
-    (void)responseBody;
-    publishOTAStatus("failed", "OTA HTTPS is not supported on this platform");
-    return false;
-#endif
 }
 
 bool Firmngin::checkOTA()
 {
-    if (!_otaEnabled)
-        return publishOTAStatus("disabled", "OTA is not enabled");
-
-    if (_otaBaseUrl.length() == 0)
-        return publishOTAStatus("skipped", "OTA base URL is not configured");
-
-    publishOTAStatus("checking", "Requesting manifest");
-
-    char query[256];
-    int pos = 0;
-    if (_firmwareTargetBoard.length() > 0)
-    {
-        pos += snprintf(query + pos, sizeof(query) - pos,
-                        "target_board=%s&", _firmwareTargetBoard.c_str());
-    }
-    if (_firmwareTargetModel.length() > 0)
-    {
-        pos += snprintf(query + pos, sizeof(query) - pos,
-                        "target_model=%s&", _firmwareTargetModel.c_str());
-    }
-    pos += snprintf(query + pos, sizeof(query) - pos,
-                    "current_version=%s", _firmwareVersion.c_str());
-
-    String body;
-    if (!otaHTTPGet("/manifest", query, body))
+    // Explicit metadata checks are synchronous; performOTA never calls this from
+    // the loop. Its worker fetches a manifest when no cached artifact is present.
+    if (_otaTransfer != nullptr || !_otaEnabled)
         return false;
-
-    int idStart = body.indexOf("\"firmware_id\":\"");
-    int verStart = body.indexOf("\"version\":\"");
-    int shaStart = body.indexOf("\"sha256\":\"");
-
-    if (idStart < 0)
+    if (!fng_ota_public_key_valid(_otaFirmwarePublicKey))
     {
-        publishOTAStatus("uptodate", "No update available");
-        return true;
+        publishOTAStatus("failed", "OTA publisher verification key is missing or invalid", nullptr, -1,
+                         FNG_OTA_CODE_KEY_UNTRUSTED);
+        return false;
     }
-
-    idStart += 15;
-    _otaFirmwareID = body.substring(idStart, body.indexOf("\"", idStart));
-    verStart += 11;
-    String newVer = body.substring(verStart, body.indexOf("\"", verStart));
-    shaStart += 10;
-    _otaFirmwareSHA256 = body.substring(shaStart, body.indexOf("\"", shaStart));
-    _otaFirmwareVersion = newVer;
-
-    char msg[128];
-    snprintf(msg, sizeof(msg), "Update available: %s", newVer.c_str());
-    publishOTAStatus("available", msg);
+    FngText path;
+    if (!fng_ota_manifest_path(_firmwareTargetBoard, _firmwareTargetModel, _firmwareVersion,
+                               _otaSecurityVersion, path))
+    {
+        publishOTAStatus("failed", "OTA manifest query is too long");
+        return false;
+    }
+    publishOTAStatus("checking", "Requesting manifest");
+    FngText body;
+    if (!otaHTTPGet(path.c_str(), nullptr, body)) return false;
+    FirmnginOtaManifest manifest;
+    FirmnginOtaManifestV2 v2;
+    const auto v2Result = fng_parse_ota_manifest_v2(body, v2);
+    if (v2Result == FirmnginOtaManifestV2Parse::Invalid)
+    {
+        publishOTAStatus("failed", FNG_OTA_ERR_MANIFEST_INVALID, nullptr, -1,
+                         FNG_OTA_CODE_HASH_MISMATCH);
+        return false;
+    }
+    if (v2Result == FirmnginOtaManifestV2Parse::Parsed)
+    {
+        OtaTrustedKey trusted[FNG_OTA_MAX_TRUSTED_KEYS];
+        const size_t trustedCount = _otaTrustedKeyList(trusted);
+        const char *verification = fng_ota_verify_manifest_v2(
+            v2, trusted, trustedCount, _firmwareTargetBoard, _firmwareTargetModel,
+            _otaSecurityVersion, fng_ota_verify_manifest_signature, manifest);
+        if (verification != nullptr)
+        {
+            const char *code = fng_ota_failure_code_for_verification(verification);
+            publishOTAStatus("failed", verification, nullptr, -1, code[0] != '\0' ? code : nullptr);
+            return false;
+        }
+    }
+    else
+    {
+        const auto result = fng_parse_ota_manifest(body, manifest);
+        if (result == FirmnginOtaManifestResult::Invalid)
+        {
+            // Leave the previously accepted firmware identity untouched.
+            publishOTAStatus("failed", "Manifest fields are missing or invalid");
+            return false;
+        }
+        if (result == FirmnginOtaManifestResult::UpToDate)
+        {
+            _otaFirmwareID = manifest.id;
+            _otaFirmwareVersion = manifest.version;
+            _otaFirmwareSHA256 = manifest.sha256;
+            publishOTAStatus("uptodate", "No update available");
+            return true;
+        }
+    }
+    _otaFirmwareID = manifest.id;
+    _otaFirmwareVersion = manifest.version;
+    _otaFirmwareSHA256 = manifest.sha256;
+    const FngText message = FngText("Update available: ") + manifest.version;
+    publishOTAStatus("available", message.c_str());
     return true;
 }
 
 bool Firmngin::performOTA(const char *manifestUrl)
 {
-    (void)manifestUrl;
+    (void)manifestUrl; // Never used: the server comes from setOTABaseURL().
+    return performOTA();
+}
 
-    if (_otaAsyncState != OTA_ASYNC_IDLE)
-        return publishOTAStatus("skipped", "OTA already in progress");
-
+bool Firmngin::performOTA()
+{
+    if (_otaTransfer != nullptr || !fng_ota_can_start(_otaAsyncState))
+        return false;
+    if (!_securityReady)
+    {
+        publishOTAStatus("failed", "Call begin() successfully before starting OTA");
+        return false;
+    }
     if (!_otaEnabled)
     {
-        _otaAsyncState = OTA_ASYNC_IDLE;
-        _otaFirmwareID = "";
-        return publishOTAStatus("disabled", "OTA is not enabled");
-    }
-
-    if (_otaFirmwareID.length() == 0)
-    {
-        if (!checkOTA())
-        {
-            _otaAsyncState = OTA_ASYNC_IDLE;
-            _otaFirmwareID = "";
-            return false;
-        }
-    }
-
-    if (_otaFirmwareID.length() == 0)
-    {
-        _otaAsyncState = OTA_ASYNC_IDLE;
-        _otaFirmwareID = "";
-        return publishOTAStatus("skipped", "No firmware available");
-    }
-
-    publishOTAStatus("downloading", "Starting firmware download");
-
-    String downloadPath = String("/firmware/") + _otaFirmwareID + "/download";
-
-#if defined(ESP32)
-    String url = _otaBaseUrl + downloadPath;
-    const char *activeServiceCA = _activeServiceCACert();
-#if defined(ESP32)
-    if (_insecure)
-    {
-        _otaWifiClient.setInsecure();
-    }
-    else
-    {
-        if (activeServiceCA == nullptr)
-        {
-            _otaAsyncState = OTA_ASYNC_IDLE;
-            publishOTAStatus("failed", "Service CA certificate is not configured");
-            _otaFirmwareID = "";
-            return false;
-        }
-        _otaWifiClient.setCACert(activeServiceCA);
-    }
-    if (_clientCert != nullptr)
-        _otaWifiClient.setCertificate(_clientCert);
-    if (_privateKey != nullptr)
-        _otaWifiClient.setPrivateKey(_privateKey);
-#endif
-    if (!_otaHttp.begin(_otaWifiClient, url))
-    {
-        _otaAsyncState = OTA_ASYNC_IDLE;
-        publishOTAStatus("failed", "Firmware HTTP client initialization failed");
-        _otaFirmwareID = "";
+        publishOTAStatus("disabled", "OTA is not enabled");
         return false;
     }
-
-    unsigned long ts = time(nullptr);
-    String message = String(_deviceId) + "." + String(ts) + ".GET." + downloadPath;
-    _otaHttp.addHeader("X-Device-ID", String(_deviceId));
-    _otaHttp.addHeader("X-Device-Timestamp", String(ts));
-    _otaHttp.addHeader("X-Device-Signature", firmngin_hmac_sha256_hex(_deviceKey, message.c_str()));
-
-    int httpCode = _otaHttp.GET();
-    if (httpCode != HTTP_CODE_OK)
+    const char *failure = nullptr;
+    const char *failureCode = nullptr;
+    const char *ca = _activeServiceCACert();
+    if (!fng_startsWith(_otaBaseUrl, "https://")) failure = "OTA requires HTTPS";
+    else if (!fng_ota_public_key_valid(_otaFirmwarePublicKey))
     {
-        _Debug("OTA download HTTP " + String(httpCode));
-        _Debug("OTA download error: " + _otaHttp.errorToString(httpCode));
-        _otaHttp.end();
-        _otaAsyncState = OTA_ASYNC_IDLE;
-        publishOTAStatus("failed", "Firmware download failed");
-        _otaFirmwareID = "";
+        failure = "OTA publisher verification key is missing or invalid";
+        failureCode = FNG_OTA_CODE_KEY_UNTRUSTED;
+    }
+    else if (_otaRollbackPending) failure = "Previous OTA boot confirmation is still pending";
+    else failure = fng_http_security_error(_insecure, ca != nullptr, fng_http_insecure_supported());
+    if (failure != nullptr)
+    {
+        publishOTAStatus("failed", failure, nullptr, -1, failureCode);
         return false;
     }
-
-    _otaContentLength = _otaHttp.getSize();
-    if (_debug)
+    if (!_clearOtaBootReport())
     {
-        Serial.print("OTA download started (async). Size: ");
-        Serial.print(_otaContentLength >= 0 ? String(_otaContentLength / 1024) : String("unknown"));
-        if (_otaContentLength >= 0)
-            Serial.println(" KB");
-        else
-            Serial.println();
-    }
-
-    _otaBuffer = (uint8_t *)malloc(FIRMWARE_BUFFER_SIZE);
-    if (_otaBuffer == nullptr)
-    {
-        _otaHttp.end();
-        _otaAsyncState = OTA_ASYNC_IDLE;
-        publishOTAStatus("failed", "Firmware buffer allocation failed");
-        _otaFirmwareID = "";
+        publishOTAStatus("failed", "Previous OTA boot report could not be cleared", nullptr, -1,
+                         FNG_OTA_CODE_FLASH_WRITE);
         return false;
     }
-    _otaDownloaded = 0;
-    _otaLastProgressBucket = -1;
-    _otaLastPublishedProgressBucket = -1;
-    _otaLastDebugAt = 0;
-
-#if defined(ESP32)
-    mbedtls_md_init(&_otaSha256Ctx);
-    mbedtls_md_setup(&_otaSha256Ctx, mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), 0);
-    mbedtls_md_starts(&_otaSha256Ctx);
-#endif
-
-    if (_otaContentLength > 0 && !Update.begin(_otaContentLength))
+    FirmnginOtaRequest request;
+    request.baseUrl = _otaBaseUrl;
+    request.deviceId = _deviceId;
+    request.deviceKey = _deviceKey;
+    request.ca = ca != nullptr ? ca : "";
+    request.clientCert = _clientCert != nullptr ? _clientCert : "";
+    request.privateKey = _privateKey != nullptr ? _privateKey : "";
+    request.publisherKey = _otaFirmwarePublicKey;
+    request.publisherKeyId = _otaFirmwareKeyId;
+    request.board = _firmwareTargetBoard;
+    request.model = _firmwareTargetModel;
+    request.currentVersion = _firmwareVersion;
+    request.firmware.id = _otaFirmwareID;
+    request.firmware.version = _otaFirmwareVersion;
+    request.firmware.sha256 = _otaFirmwareSHA256;
+    request.securityVersion = _otaSecurityVersion;
+    request.trustedKeyCount = 0;
+    for (size_t i = 0; i < _otaTrustedKeyCount && i < FNG_OTA_MAX_EXTRA_TRUSTED_KEYS; ++i)
     {
-        if (_debug)
-            Serial.println("OTA Update.begin() failed: " + String(Update.getError()));
+        request.trustedKeyIds[i] = _otaTrustedKeyIds[i];
+        request.trustedKeyPems[i] = _otaTrustedKeyPems[i];
+        ++request.trustedKeyCount;
+    }
+    request.insecure = _insecure;
+    request.clientAuth = _clientCert != nullptr || _privateKey != nullptr;
+    _otaTransfer = new (std::nothrow) FirmnginOtaTransfer(request);
+    if (!_otaTransfer || !_otaTransfer->start())
+    {
         _otaCleanup();
-        publishOTAStatus("failed", "Update.begin() failed");
-        _otaFirmwareID = "";
+        publishOTAStatus("failed", "OTA worker allocation failed");
         return false;
     }
-
     _otaAsyncState = OTA_ASYNC_DOWNLOADING;
-    return true;
-#else
-    _otaAsyncState = OTA_ASYNC_IDLE;
-    _otaFirmwareID = "";
-    return publishOTAStatus("skipped", "Platform not supported for HTTP OTA");
-#endif
+    return true; // Accepted: all network and flash I/O now belongs to the worker.
 }
 
 void Firmngin::_processOTA()
 {
-    if (_otaAsyncState == OTA_ASYNC_IDLE || _otaAsyncState == OTA_ASYNC_FAILED)
-        return;
-
-    if (_otaAsyncState == OTA_ASYNC_DOWNLOADING)
+    if (!_otaTransfer) return;
+    FirmnginOtaEvent event;
+    for (int i = 0; i < 8 && _otaTransfer->poll(event); ++i)
     {
-        WiFiClient *stream = _otaHttp.getStreamPtr();
-        if (stream == nullptr)
+        if (event.kind == FirmnginOtaEvent::Status)
         {
-            _otaCleanup();
-            publishOTAStatus("failed", "HTTP stream lost");
+            _otaAsyncState = event.state;
+            _otaFirmwareID = event.firmwareId;
+            publishOTAStatus(event.status, event.message, event.firmwareId, event.progress);
+            continue;
+        }
+        // A terminal event is emitted only after all transfer I/O has unwound.
+        delete _otaTransfer;
+        _otaTransfer = nullptr;
+        if (event.kind == FirmnginOtaEvent::Failed || event.kind == FirmnginOtaEvent::UpToDate)
+        {
+            _otaAsyncState = event.kind == FirmnginOtaEvent::Failed ? OTA_ASYNC_FAILED : OTA_ASYNC_IDLE;
             _otaFirmwareID = "";
-            return;
+            publishOTAStatus(event.status, event.message, event.firmwareId, -1,
+                             event.failureCode[0] != '\0' ? event.failureCode : nullptr);
+            return; // A callback may start a new transfer; do not touch it here.
         }
-
-        size_t available = stream->available();
-        if (available == 0)
-        {
-            if (!_otaHttp.connected())
-                _otaAsyncState = OTA_ASYNC_VERIFYING;
-            return;
-        }
-
-        int toRead = min((int)available, FIRMWARE_BUFFER_SIZE);
-        int readLen = stream->readBytes(_otaBuffer, toRead);
-        if (readLen <= 0)
-        {
-            if (!_otaHttp.connected())
-                _otaAsyncState = OTA_ASYNC_VERIFYING;
-            return;
-        }
-
-        _otaDownloaded += readLen;
-
-        yield();
-
-#if defined(ESP32)
-        mbedtls_md_update(&_otaSha256Ctx, _otaBuffer, readLen);
-#endif
-
-        if (_otaContentLength > 0)
-        {
-            size_t written = Update.write(_otaBuffer, readLen);
-            if (written != (size_t)readLen)
-            {
-                if (_debug)
-                    Serial.println("OTA Update.write() failed: " + String(Update.getError()));
-#if defined(ESP32)
-                Update.abort();
-#endif
-                _otaCleanup();
-                publishOTAStatus("failed", "Firmware write failed");
-                _otaFirmwareID = "";
-                return;
-            }
-
-            int progress = (_otaDownloaded * 100) / _otaContentLength;
-            int progressBucket = progress / 10;
-
-            if (progressBucket != _otaLastPublishedProgressBucket || progress == 100)
-            {
-                _otaLastPublishedProgressBucket = progressBucket;
-                char progressValue[8];
-                snprintf(progressValue, sizeof(progressValue), "%d", progress);
-                char progressPayload[160];
-                firmngin_json::ArrayBuilder b(progressPayload, sizeof(progressPayload));
-                b.reset();
-                b.add("ots", "downloading");
-                b.add("otp", progressValue);
-                if (_otaFirmwareID.length() > 0)
-                    b.add("ofd", _otaFirmwareID.c_str());
-                updateEntities(b.build());
-            }
-
-            if (_debug)
-            {
-                if (progressBucket != _otaLastProgressBucket || progress == 100)
-                {
-                    _otaLastProgressBucket = progressBucket;
-                    Serial.print("OTA download progress: ");
-                    Serial.print(progress);
-                    Serial.print("% (");
-                    Serial.print(_otaDownloaded / 1024);
-                    Serial.print("/");
-                    Serial.print(_otaContentLength / 1024);
-                    Serial.println(" KB)");
-                }
-            }
-        }
-        else if (_debug && millis() - _otaLastDebugAt > 1000)
-        {
-            _otaLastDebugAt = millis();
-            Serial.print("OTA download received: ");
-            Serial.print(_otaDownloaded / 1024);
-            Serial.println(" KB");
-        }
-        else if (millis() - _otaLastDebugAt > 1000)
-        {
-            _otaLastDebugAt = millis();
-            int estimated = _otaDownloaded / 32;
-            if (estimated < 0)
-                estimated = 0;
-            if (estimated > 99)
-                estimated = 99;
-            char progressValue[8];
-            snprintf(progressValue, sizeof(progressValue), "%d", estimated);
-            char progressPayload[160];
-            firmngin_json::ArrayBuilder b(progressPayload, sizeof(progressPayload));
-            b.reset();
-            b.add("ots", "downloading");
-            b.add("otp", progressValue);
-            if (_otaFirmwareID.length() > 0)
-                b.add("ofd", _otaFirmwareID.c_str());
-            updateEntities(b.build());
-
-            if (_debug)
-            {
-                Serial.print("OTA download received: ");
-                Serial.print(_otaDownloaded / 1024);
-                Serial.println(" KB");
-            }
-        }
-
-        if (_otaContentLength > 0 && _otaDownloaded >= _otaContentLength)
-        {
-            _otaAsyncState = OTA_ASYNC_VERIFYING;
-        }
-        else
-        {
-            if (_otaHttp.connected() || _otaContentLength < 0 || _otaDownloaded < _otaContentLength)
-                return;
-
-            _otaAsyncState = OTA_ASYNC_VERIFYING;
-        }
-    }
-
-    if (_otaAsyncState == OTA_ASYNC_VERIFYING)
-    {
-        _otaHttp.end();
-
-        if (_otaContentLength > 0 && _otaDownloaded != _otaContentLength)
-        {
-#if defined(ESP32)
-            Update.abort();
-#endif
-            _otaCleanup();
-            publishOTAStatus("failed", "Firmware download incomplete");
-            _otaFirmwareID = "";
-            return;
-        }
-
-#if defined(ESP32)
-        uint8_t computedHash[32];
-        mbedtls_md_finish(&_otaSha256Ctx, computedHash);
-        mbedtls_md_free(&_otaSha256Ctx);
-#endif
-
-#if defined(ESP32)
-        char computedHex[65];
-        for (int i = 0; i < 32; i++)
-            sprintf(computedHex + (i * 2), "%02x", computedHash[i]);
-        computedHex[64] = '\0';
-
-        if (_otaFirmwareSHA256.length() > 0 && _otaFirmwareSHA256 != computedHex)
-        {
-            if (_debug)
-            {
-                Serial.print("OTA SHA256 mismatch: expected ");
-                Serial.print(_otaFirmwareSHA256);
-                Serial.print(", got ");
-                Serial.println(computedHex);
-            }
-#if defined(ESP32)
-            Update.abort();
-#endif
-            _otaCleanup();
-            publishOTAStatus("failed", "SHA256 mismatch");
-            _otaFirmwareID = "";
-            return;
-        }
-
-        if (_debug)
-        {
-            Serial.print("OTA SHA256 verified OK: ");
-            Serial.println(computedHex);
-        }
-#endif
-        publishOTAStatus("installing", "Installing firmware");
         _otaAsyncState = OTA_ASYNC_INSTALLING;
-    }
-
-    if (_otaAsyncState == OTA_ASYNC_INSTALLING)
-    {
-        if (_debug)
+        _otaFirmwareID = event.firmwareId;
+        const esp_partition_t *candidatePartition = event.partition;
+        if (!candidatePartition)
         {
-            Serial.print("OTA download completed: ");
-            Serial.print(_otaDownloaded / 1024);
-            Serial.println(" KB");
-        }
-
-        if (!Update.end())
-        {
-            if (_debug)
-                Serial.println("OTA Update.end() failed: " + String(Update.getError()));
             _otaCleanup();
-            publishOTAStatus("failed", "Update.end() failed");
+            publishOTAStatus("failed", "OTA target partition is unavailable", nullptr, -1,
+                             FNG_OTA_CODE_NO_SPACE);
             _otaFirmwareID = "";
             return;
         }
-
-        // New firmware will boot as pending verification: enable boot-rollback tracking.
+        publishOTAStatus("installing", "Installing verified firmware");
+        const bool previousRollbackPending = _otaRollbackPending;
+        const int previousRollbackBootCount = _otaRollbackBootCount;
+        const uint32_t previousPendingPartition = _otaPendingPartition;
+        const FngText previousBootFirmwareID = _otaBootFirmwareID;
+        const uint32_t previousSecurityVersion = _otaSecurityVersion;
+        const uint32_t previousNextSecurityVersion = _otaNextSecurityVersion;
+        const bool previousConfirmMarked = _otaConfirmMarked;
+        _otaPendingPartition = candidatePartition->address;
+        _otaBootFirmwareID = _otaFirmwareID;
         _otaRollbackPending = true;
         _otaRollbackBootCount = 0;
-        _persistOtaRollbackState();
-
-        publishOTAStatus("installing", "Finalizing firmware install");
+        // Stage the candidate security version with the rollback intent; the
+        // durable sec_ver is raised only after mark_app_valid succeeds.
+        _otaNextSecurityVersion = event.securityVersion;
+        _otaConfirmMarked = false;
+        // The worker never selects boot. Persist the rollback intent first.
+        if (!_persistOtaRollbackState())
+        {
+            _otaRollbackPending = previousRollbackPending;
+            _otaRollbackBootCount = previousRollbackBootCount;
+            _otaPendingPartition = previousPendingPartition;
+            _otaBootFirmwareID = previousBootFirmwareID;
+            _otaSecurityVersion = previousSecurityVersion;
+            _otaNextSecurityVersion = previousNextSecurityVersion;
+            _otaConfirmMarked = previousConfirmMarked;
+            _otaCleanup();
+            publishOTAStatus("failed", "Rollback state could not be saved", nullptr, -1,
+                             FNG_OTA_CODE_FLASH_WRITE);
+            _otaFirmwareID = "";
+            return;
+        }
+        if (esp_ota_set_boot_partition(candidatePartition) != ESP_OK)
+        {
+            _otaRollbackPending = previousRollbackPending;
+            _otaRollbackBootCount = previousRollbackBootCount;
+            _otaPendingPartition = previousPendingPartition;
+            _otaBootFirmwareID = previousBootFirmwareID;
+            _otaSecurityVersion = previousSecurityVersion;
+            _otaNextSecurityVersion = previousNextSecurityVersion;
+            _otaConfirmMarked = previousConfirmMarked;
+            if (!_persistOtaRollbackState())
+                _Debug("OTA rollback: failed to restore state after boot partition error");
+            _otaCleanup();
+            publishOTAStatus("failed", "OTA target partition is unavailable", nullptr, -1,
+                             FNG_OTA_CODE_NO_SPACE);
+            _otaFirmwareID = "";
+            return;
+        }
         publishOTAStatus("installed", "Firmware installed");
         publishOTAStatus("rebooting", "Rebooting device");
         _otaFirmwareID = "";
-
-        free(_otaBuffer);
-        _otaBuffer = nullptr;
-        _otaAsyncState = OTA_ASYNC_IDLE;
-
-        if (_debug)
-            Serial.println("OTA installed successfully, rebooting...");
-        delay(500);
-        ESP.restart();
+        fng_delay_ms(500);
+        fng_restart();
+        return;
     }
 }
 
 void Firmngin::_otaCleanup()
 {
+    delete _otaTransfer;
+    _otaTransfer = nullptr;
     _otaAsyncState = OTA_ASYNC_FAILED;
-    _otaHttp.end();
-    if (_otaBuffer != nullptr)
-    {
-        free(_otaBuffer);
-        _otaBuffer = nullptr;
-    }
-#if defined(ESP32)
-    mbedtls_md_free(&_otaSha256Ctx);
-#endif
-    _otaDownloaded = 0;
-    _otaContentLength = 0;
 }
 
-void Firmngin::onOTAStatus(OTACallbackFunction callback)
-{
-    _otaCallback = callback;
-}
-
+void Firmngin::onOTAStatus(OTACallbackFunction callback) { _otaCallback = callback; }
 int Firmngin::normalizeOTAProgress(const char *status, const char *message)
 {
-    return firmngin_normalize_ota_progress(status, message);
+    return fng_normalize_ota_progress(status, message);
 }
 
-bool Firmngin::publishOTAStatus(const char *status, const char *message)
+bool Firmngin::publishOTAStatus(const char *status, const char *message,
+                                const char *artifactId, int progressOverride,
+                                const char *failureCode)
 {
-    if (_debug)
-    {
-        Serial.print("OTA status: ");
-        Serial.print(status);
-        Serial.print(" - ");
-        Serial.println(message);
-    }
-
-    if (_otaCallback)
-        _otaCallback(status, message);
+    // Snapshot before calling application code: callbacks may start another OTA.
+    const FngText firmwareId = artifactId != nullptr ? artifactId : _otaFirmwareID;
+    const char *statusText = status != nullptr ? status : "";
+    const char *messageText = message != nullptr ? message : "";
+    if (_debug) _Debug(FngText("OTA status: ") + statusText + " - " + messageText);
+    if (_otaCallback) _otaCallback(status, message);
     for (const auto &callback : _otaCallbacks)
+        if (callback) callback(status, message);
+    char buffer[1024], progress[8], detail[128], code[24];
+    char slot[FNG_OTA_SLOT_MAX + 1] = "", hardware[FNG_OTA_HW_REVISION_MAX + 1] = "";
+    char bootloader[FNG_OTA_BOOTLOADER_MAX + 1] = "";
+    char confirmed[FNG_OTA_CONFIRMED_VERSION_MAX + 1] = "";
+#if defined(ESP_PLATFORM)
+    otaCollectInventory(slot, sizeof(slot), hardware, sizeof(hardware), bootloader, sizeof(bootloader));
+    fng_ota_copy_bounded(confirmed, sizeof(confirmed),
+                         fng_ota_confirmed_version(_otaLastOkVersion.c_str(), _firmwareVersion.c_str(),
+                                                   _otaRollbackPending));
+#endif
+    fng_json::ArrayBuilder builder(buffer, sizeof(buffer));
+    builder.reset();
+    builder.add("ots", statusText);
+    const int percent = progressOverride >= 0 ? progressOverride :
+        (strcmp(statusText, "downloading") == 0 ? 0 : normalizeOTAProgress(statusText, messageText));
+    snprintf(progress, sizeof(progress), "%d", percent);
+    builder.add("otp", progress);
+    if (firmwareId.length()) builder.add("ofd", firmwareId.c_str());
+    if (failureCode != nullptr && failureCode[0] != '\0')
     {
-        if (callback)
-        {
-            callback(status, message);
-        }
+        fng_ota_copy_bounded(code, sizeof(code), failureCode);
+        builder.add("otc", code);
     }
-
-    char buf[512];
-    firmngin_json::ArrayBuilder b(buf, sizeof(buf));
-    b.reset();
-    b.add("ots", status);
-    char progressValue[8];
-    snprintf(progressValue, sizeof(progressValue), "%d", normalizeOTAProgress(status, message));
-    b.add("otp", progressValue);
-    if (_otaFirmwareID.length() > 0)
-        b.add("ofd", _otaFirmwareID.c_str());
-
-    return updateEntities(b.build());
+    if (slot[0] != '\0') builder.add("oslot", slot);
+    if (hardware[0] != '\0') builder.add("ohw", hardware);
+    if (bootloader[0] != '\0') builder.add("obl", bootloader);
+    if (confirmed[0] != '\0') builder.add("oconf", confirmed);
+    snprintf(detail, sizeof(detail), "%s", messageText);
+    builder.add("ota_message", detail);
+    return updateEntities(builder.build());
 }

@@ -1,7 +1,7 @@
 {
     "name": "firmngin",
-    "version": "1.3.0",
-    "description": "The IoT platform with AI built in. Works with ESP32.",
+    "version": "1.5.0",
+    "description": "The IoT platform with AI built in. Works with ESP32, including gateways and sub devices.",
     "keywords": [
         "iot",
         "mqtt",

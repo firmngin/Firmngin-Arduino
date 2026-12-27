@@ -18,10 +18,12 @@ static int status_base_progress(const char *status)
         return 95;
     if (strcmp(status, "installing") == 0)
         return 97;
-    if (strcmp(status, "rebooting") == 0 || strcmp(status, "booting") == 0)
+    if (strcmp(status, "rebooting") == 0 || strcmp(status, "booting") == 0 ||
+        strcmp(status, "boot_pending") == 0)
         return 99;
     if (strcmp(status, "installed") == 0 || strcmp(status, "completed") == 0 ||
-        strcmp(status, "uptodate") == 0 || strcmp(status, "skipped") == 0)
+        strcmp(status, "confirmed") == 0 || strcmp(status, "uptodate") == 0 ||
+        strcmp(status, "skipped") == 0)
         return 100;
     if (strcmp(status, "failed") == 0 || strcmp(status, "triggered") == 0)
         return 0;
@@ -44,7 +46,7 @@ static void lowercase_copy(const char *src, char *dst, size_t dst_len)
     dst[i] = '\0';
 }
 
-int firmngin_normalize_ota_progress(const char *status, const char *message)
+int fng_normalize_ota_progress(const char *status, const char *message)
 {
     char status_lc[32];
     lowercase_copy(status, status_lc, sizeof(status_lc));

@@ -7,7 +7,7 @@
 static const char *md5_of(const char *text)
 {
     static char out[33];
-    firmngin_md5_hex((const uint8_t *)text, strlen(text), out, sizeof(out));
+    fng_md5_hex((const uint8_t *)text, strlen(text), out, sizeof(out));
     return out;
 }
 
@@ -47,11 +47,11 @@ void test_md5_refuses_a_short_buffer()
 {
     char small[8];
     memset(small, 'x', sizeof(small));
-    firmngin_md5_hex((const uint8_t *)"abc", 3, small, sizeof(small));
+    fng_md5_hex((const uint8_t *)"abc", 3, small, sizeof(small));
     TEST_ASSERT_EQUAL_CHAR('\0', small[0]);
 
     // A null buffer must not be written to.
-    firmngin_md5_hex((const uint8_t *)"abc", 3, nullptr, 33);
+    fng_md5_hex((const uint8_t *)"abc", 3, nullptr, 33);
 }
 
 void setUp(void) {}

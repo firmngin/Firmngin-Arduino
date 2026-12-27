@@ -29,7 +29,7 @@ namespace
     }
 } // namespace
 
-size_t firmngin_audio_mono_s16le_to_stereo(const uint8_t *mono, size_t mono_len,
+size_t fng_audio_mono_s16le_to_stereo(const uint8_t *mono, size_t mono_len,
                                            uint8_t *stereo, size_t stereo_len)
 {
     if (mono == nullptr || stereo == nullptr || mono_len == 0 || (mono_len % 2) != 0 ||
@@ -47,7 +47,7 @@ size_t firmngin_audio_mono_s16le_to_stereo(const uint8_t *mono, size_t mono_len,
     return mono_len * AUDIO_PLAYBACK_CHANNELS;
 }
 
-size_t firmngin_audio_inmp441_to_mono_s16le(const uint8_t *stereo32, size_t stereo32_len,
+size_t fng_audio_inmp441_to_mono_s16le(const uint8_t *stereo32, size_t stereo32_len,
                                             bool right_channel,
                                             uint8_t *mono16, size_t mono16_len)
 {
@@ -73,7 +73,7 @@ size_t firmngin_audio_inmp441_to_mono_s16le(const uint8_t *stereo32, size_t ster
     return samples * 2;
 }
 
-void firmngin_audio_fade_s16le(uint8_t *pcm, size_t len, uint32_t gain_num, uint32_t gain_den)
+void fng_audio_fade_s16le(uint8_t *pcm, size_t len, uint32_t gain_num, uint32_t gain_den)
 {
     if (pcm == nullptr || gain_den == 0 || gain_num >= gain_den)
         return;
@@ -86,7 +86,7 @@ void firmngin_audio_fade_s16le(uint8_t *pcm, size_t len, uint32_t gain_num, uint
     }
 }
 
-void firmngin_audio_fade_out_s16le(uint8_t *pcm, size_t len, uint32_t *pos, uint32_t total)
+void fng_audio_fade_out_s16le(uint8_t *pcm, size_t len, uint32_t *pos, uint32_t total)
 {
     if (pcm == nullptr || pos == nullptr || total == 0 || len < 2)
         return;
@@ -113,7 +113,7 @@ void firmngin_audio_fade_out_s16le(uint8_t *pcm, size_t len, uint32_t *pos, uint
     }
 }
 
-bool firmngin_audio_ws_auth_message(const char *device_id, const char *timestamp, const char *path,
+bool fng_audio_ws_auth_message(const char *device_id, const char *timestamp, const char *path,
                                    char *out, size_t out_len)
 {
     if (out == nullptr || out_len == 0)
@@ -133,7 +133,7 @@ bool firmngin_audio_ws_auth_message(const char *device_id, const char *timestamp
     return true;
 }
 
-bool firmngin_audio_stream_id(const char *device_id, const char *device_key,
+bool fng_audio_stream_id(const char *device_id, const char *device_key,
                               char *out, size_t out_len)
 {
     if (out == nullptr || out_len < 33)
@@ -167,11 +167,11 @@ bool firmngin_audio_stream_id(const char *device_id, const char *device_key,
     memcpy(material + idLen + 1, keyBegin, keyLen);
     material[idLen + 1 + keyLen] = '\0';
 
-    firmngin_md5_hex(reinterpret_cast<const uint8_t *>(material), idLen + 1 + keyLen, out, out_len);
+    fng_md5_hex(reinterpret_cast<const uint8_t *>(material), idLen + 1 + keyLen, out, out_len);
     return out[0] != '\0';
 }
 
-FirmnginAudioEvent firmngin_audio_control_event(const char *payload, size_t len,
+FirmnginAudioEvent fng_audio_control_event(const char *payload, size_t len,
                                                char *entity_key, size_t entity_key_len)
 {
     if (entity_key != nullptr && entity_key_len > 0)
@@ -179,7 +179,7 @@ FirmnginAudioEvent firmngin_audio_control_event(const char *payload, size_t len,
     if (payload == nullptr || len == 0)
         return AUDIO_NONE;
 
-    firmngin_json::Parser parser(payload, len);
+    fng_json::Parser parser(payload, len);
     char type[32];
     if (parser.getString("type", type, sizeof(type)) == 0)
         return AUDIO_NONE;

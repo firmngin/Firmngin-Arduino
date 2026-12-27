@@ -84,7 +84,7 @@ namespace
     }
 } // namespace
 
-void firmngin_md5_hex(const uint8_t *data, size_t len, char *out, size_t out_len)
+void fng_md5_hex(const uint8_t *data, size_t len, char *out, size_t out_len)
 {
     if (out == nullptr || out_len < 33)
     {

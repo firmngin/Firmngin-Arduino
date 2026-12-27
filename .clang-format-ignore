@@ -1,0 +1,3 @@
+# Third-party code stays byte-identical to upstream.
+src/esp_websocket_client_vendored.*
+core/*

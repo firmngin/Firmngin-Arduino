@@ -1,11 +1,12 @@
-#ifndef FIRMNGIN_JSON_H
-#define FIRMNGIN_JSON_H
+#ifndef FNG_JSON_H
+#define FNG_JSON_H
 
-#include <Arduino.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
+#include <ctype.h>
 
-namespace firmngin_json {
+namespace fng_json {
 
 // ==== Internal helpers ====================================================
 
@@ -57,29 +58,93 @@ inline const char* _findKey(const char* json, size_t len, const char* key)
     return nullptr;
 }
 
-// Extract a quoted JSON string value. Handles basic escapes (\\", \\\\).
+// Appends one code point as UTF-8. Returns false (and writes nothing) when the
+// whole sequence does not fit, so a multi-byte character is never split.
+inline bool _appendUtf8(uint32_t cp, char* out, size_t& w, size_t maxLen)
+{
+    char b[4];
+    size_t n;
+    if (cp < 0x80) {
+        b[0] = static_cast<char>(cp); n = 1;
+    } else if (cp < 0x800) {
+        b[0] = static_cast<char>(0xC0 | (cp >> 6));
+        b[1] = static_cast<char>(0x80 | (cp & 0x3F)); n = 2;
+    } else if (cp < 0x10000) {
+        b[0] = static_cast<char>(0xE0 | (cp >> 12));
+        b[1] = static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+        b[2] = static_cast<char>(0x80 | (cp & 0x3F)); n = 3;
+    } else {
+        b[0] = static_cast<char>(0xF0 | (cp >> 18));
+        b[1] = static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
+        b[2] = static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+        b[3] = static_cast<char>(0x80 | (cp & 0x3F)); n = 4;
+    }
+    if (w + n > maxLen - 1) return false;
+    memcpy(out + w, b, n);
+    w += n;
+    return true;
+}
+
+// Reads the four hex digits of a \uXXXX escape. `u` points at the 'u'.
+inline bool _parseHex4(const char* u, const char* end, uint32_t& value)
+{
+    if (end - u < 5) return false;
+    value = 0;
+    for (int i = 1; i <= 4; i++) {
+        const char c = u[i];
+        uint32_t digit;
+        if (c >= '0' && c <= '9') digit = static_cast<uint32_t>(c - '0');
+        else if (c >= 'a' && c <= 'f') digit = static_cast<uint32_t>(c - 'a' + 10);
+        else if (c >= 'A' && c <= 'F') digit = static_cast<uint32_t>(c - 'A' + 10);
+        else return false;
+        value = value * 16 + digit;
+    }
+    return true;
+}
+
+// Extract a quoted JSON string value. Decodes every standard escape, including
+// \uXXXX (surrogate pairs too), into UTF-8.
 // Returns number of bytes written to out (excluding null terminator), or 0 on failure.
 inline size_t _extractString(const char* start, const char* end, char* out, size_t maxLen)
 {
-    if (start >= end || *start != '"') return 0;
+    if (maxLen == 0 || start >= end || *start != '"') return 0;
     start++; // skip opening '"'
 
     size_t w = 0;
     while (start < end && *start != '"') {
         if (*start == '\\' && start + 1 < end) {
             start++;
-            if (*start == '"') {
-                if (w < maxLen - 1) out[w++] = '"';
-            } else if (*start == '\\') {
-                if (w < maxLen - 1) out[w++] = '\\';
-            } else if (*start == 'n') {
-                if (w < maxLen - 1) out[w++] = '\n';
-            } else if (*start == 't') {
-                if (w < maxLen - 1) out[w++] = '\t';
-            } else if (*start == 'r') {
-                if (w < maxLen - 1) out[w++] = '\r';
-            } else {
-                if (w < maxLen - 1) out[w++] = *start;
+            switch (*start) {
+                case '"':  if (w < maxLen - 1) out[w++] = '"';  break;
+                case '\\': if (w < maxLen - 1) out[w++] = '\\'; break;
+                case '/':  if (w < maxLen - 1) out[w++] = '/';  break;
+                case 'n':  if (w < maxLen - 1) out[w++] = '\n'; break;
+                case 't':  if (w < maxLen - 1) out[w++] = '\t'; break;
+                case 'r':  if (w < maxLen - 1) out[w++] = '\r'; break;
+                case 'b':  if (w < maxLen - 1) out[w++] = '\b'; break;
+                case 'f':  if (w < maxLen - 1) out[w++] = '\f'; break;
+                case 'u': {
+                    uint32_t cp = 0;
+                    if (!_parseHex4(start, end, cp)) {
+                        if (w < maxLen - 1) out[w++] = 'u'; // malformed: keep the letter, as before
+                        break;
+                    }
+                    start += 4; // now on the last hex digit
+                    // A high surrogate must be followed by \uDC00-\uDFFF; combine both.
+                    if (cp >= 0xD800 && cp <= 0xDBFF && end - start > 6 &&
+                        start[1] == '\\' && start[2] == 'u') {
+                        uint32_t low = 0;
+                        if (_parseHex4(start + 2, end, low) && low >= 0xDC00 && low <= 0xDFFF) {
+                            cp = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00);
+                            start += 6;
+                        }
+                    }
+                    if (cp >= 0xD800 && cp <= 0xDFFF)
+                        cp = 0xFFFD;
+                    _appendUtf8(cp, out, w, maxLen);
+                    break;
+                }
+                default:   if (w < maxLen - 1) out[w++] = *start; break;
             }
         } else {
             if (w < maxLen - 1) out[w++] = *start;
@@ -177,22 +242,52 @@ inline const char* _extractRaw(const char* start, const char* end, size_t& outLe
 }
 
 // Escapes a string for JSON. Returns bytes written (excluding null).
+// Every control character is escaped (ESC from terminal colours, \b, \f included):
+// a raw one makes the whole JSON document invalid for the server.
+// A multi-byte escape is written whole or not at all.
 inline size_t _jsonEscape(const char* src, char* dst, size_t maxLen)
 {
+    if (maxLen == 0) return 0;
+    static const char kHex[] = "0123456789abcdef";
     size_t w = 0;
-    while (*src && w < maxLen - 1) {
-        switch (*src) {
-            case '"':  if (w < maxLen - 2) { dst[w++] = '\\'; dst[w++] = '"';  } break;
-            case '\\': if (w < maxLen - 2) { dst[w++] = '\\'; dst[w++] = '\\'; } break;
-            case '\n': if (w < maxLen - 2) { dst[w++] = '\\'; dst[w++] = 'n';  } break;
-            case '\r': if (w < maxLen - 2) { dst[w++] = '\\'; dst[w++] = 'r';  } break;
-            case '\t': if (w < maxLen - 2) { dst[w++] = '\\'; dst[w++] = 't';  } break;
-            default:   dst[w++] = *src; break;
+    for (; *src; src++) {
+        const unsigned char c = static_cast<unsigned char>(*src);
+        char esc[6];
+        size_t n = 2;
+        switch (c) {
+            case '"':  esc[0] = '\\'; esc[1] = '"';  break;
+            case '\\': esc[0] = '\\'; esc[1] = '\\'; break;
+            case '\n': esc[0] = '\\'; esc[1] = 'n';  break;
+            case '\r': esc[0] = '\\'; esc[1] = 'r';  break;
+            case '\t': esc[0] = '\\'; esc[1] = 't';  break;
+            case '\b': esc[0] = '\\'; esc[1] = 'b';  break;
+            case '\f': esc[0] = '\\'; esc[1] = 'f';  break;
+            default:
+                if (c < 0x20) {
+                    esc[0] = '\\'; esc[1] = 'u'; esc[2] = '0'; esc[3] = '0';
+                    esc[4] = kHex[c >> 4]; esc[5] = kHex[c & 0xF];
+                    n = 6;
+                } else {
+                    esc[0] = static_cast<char>(c);
+                    n = 1;
+                }
+                break;
         }
-        src++;
+        if (w + n > maxLen - 1) break;
+        memcpy(dst + w, esc, n);
+        w += n;
     }
     dst[w] = '\0';
     return w;
+}
+
+// Room _jsonEscape() may need: two bytes per character, six for a control character.
+// Counting those as two let the escape run into the end of the builder's buffer.
+inline size_t _jsonEscapeBound(const char* src)
+{
+    size_t bound = 0;
+    for (; *src; src++) bound += static_cast<unsigned char>(*src) < 0x20 ? 6 : 2;
+    return bound;
 }
 
 // ==========================================================================
@@ -263,8 +358,8 @@ public:
     // Add a key-value pair. Returns false if buffer is full.
     bool add(const char* key, const char* value) {
         size_t needed = 6; // "":"",
-        needed += strlen(key) * 2;   // worst case: all chars need escaping
-        needed += strlen(value) * 2;
+        needed += _jsonEscapeBound(key);
+        needed += _jsonEscapeBound(value);
         if (!_first) needed += 1;    // comma
 
         if (_pos + needed >= _cap) return false;
@@ -285,7 +380,7 @@ public:
     // Add a key with raw JSON value (not escaped). Returns false if buffer is full.
     bool addRaw(const char* key, const char* rawValue) {
         size_t needed = 4; // "":"",
-        needed += strlen(key) * 2;
+        needed += _jsonEscapeBound(key);
         needed += strlen(rawValue);
         if (!_first) needed += 1;    // comma
 
@@ -352,6 +447,12 @@ public:
         if (_cap > 0) _buf[0] = '\0';
     }
 
+    // Continues other in a buffer that holds a copy of its bytes.
+    ArrayBuilder(const ArrayBuilder& other, char* buffer)
+        : _buf(buffer), _cap(other._cap), _pos(other._pos), _count(other._count), _inObject(other._inObject)
+    {
+    }
+
     // Start building: writes opening bracket.
     void reset() {
         if (_cap > 1) {
@@ -366,8 +467,8 @@ public:
     // Add a key-value object {"k":"<key>","v":"<value>"}. Returns false if buffer is full.
     bool add(const char* key, const char* value) {
         size_t needed = 17; // {"k":"","v":""},
-        needed += strlen(key) * 2;
-        needed += strlen(value) * 2;
+        needed += _jsonEscapeBound(key);
+        needed += _jsonEscapeBound(value);
 
         if (_pos + needed >= _cap) return false;
 
@@ -422,6 +523,6 @@ private:
     bool _inObject;
 };
 
-} // namespace firmngin_json
+} // namespace fng_json
 
-#endif // FIRMNGIN_JSON_H
+#endif // FNG_JSON_H
