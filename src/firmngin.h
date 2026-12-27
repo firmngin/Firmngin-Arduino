@@ -2,11 +2,15 @@
 #define FIRMNGINKIT_H
 
 #include "fng_compat.h"
+#include "fng_value.h"
+#include "fng_event.h"
 #include "entity_read.h"
 #include "entity_sync.h"
 #include "firmngin_identity.h"
 #include "firmngin_gateway.h"
 #include "gateway_delivery.h"
+#include "gateway_children.h"
+#include "radio_binding.h"
 #include "firmngin_cloudlog.h"
 #include <atomic>
 #if __has_include("firmngin_version.h")
@@ -30,6 +34,9 @@
 #include <set>
 #include <vector>
 #include <functional>
+#include <memory>
+#include <new>
+#include <type_traits>
 #include <utility>
 
 #if defined(ESP_PLATFORM)
@@ -68,8 +75,6 @@ using FngPrefs = Preferences;
 
 // Persistent queue (LITTLEFS-backed circular buffer for offline message retry)
 #define FNG_QUEUE_FILE_NAME "/firmngin_q.dat"
-#define FNG_QUEUE_MAGIC 0x464E5151U
-#define FNG_QUEUE_VERSION 1
 #define FNG_QUEUE_HEADER_SIZE 16
 #define FNG_QUEUE_RECORD_SIZE 256
 #define FNG_QUEUE_TOPIC_MAX 96
@@ -126,7 +131,7 @@ typedef std::function<void(const char *topic, const uint8_t *payload, unsigned i
 #define KEYS_H_AVAILABLE 0
 #endif
 
-#if !KEYS_H_AVAILABLE && !(defined(FIRMNGIN_FACTORY_SERIAL) && (FIRMNGIN_FACTORY_SERIAL != 0))
+#if !KEYS_H_AVAILABLE && !defined(DEVICE_ID) && !(defined(FIRMNGIN_FACTORY_SERIAL) && (FIRMNGIN_FACTORY_SERIAL != 0))
 #warning "keys.h not found — download keys.h for this device from the Firmngin dashboard into your sketch folder"
 #endif
 
@@ -187,85 +192,98 @@ typedef std::function<void(const char *topic, const uint8_t *payload, unsigned i
 #define FIRMNGIN_AUDIO_STREAM_BASE_URL "https://astream.firmngin.dev"
 #endif
 
-#define OK "on_ok"
-#define PATH_PAYMENT "pm"
-#define PATH_DEVICE_STATUS "ds"
-#define PATH_PENDING_PAYMENT "pp"
-#define PATH_POSTPAID_READY "pr"
-#define PATH_DISPENSE "dp"
-#define PATH_METADATA_ON_PENDING "mop"
-#define PATH_METADATA_POSTPAID_READY "mpp"
-#define PATH_METADATA_ON_ACTIVE_SERVICE "moa"
-#define PATH_METADATA_ON_EXPIRED "moe"
-#define PATH_METADATA_ON_SUCCESS "mos"
-#define PATH_PING "pi"
-#define PATH_PONG "po"
+// Topic suffixes under /c/{id}/ and /d/{id}/.
+#define FNG_PATH_PAYMENT "pm"
+#define FNG_PATH_DEVICE_STATUS "ds"
+#define FNG_PATH_PENDING_PAYMENT "pp"
+#define FNG_PATH_POSTPAID_READY "pr"
+#define FNG_PATH_DISPENSE "dp"
+#define FNG_PATH_METADATA_ON_PENDING "mop"
+#define FNG_PATH_METADATA_POSTPAID_READY "mpp"
+#define FNG_PATH_METADATA_ON_ACTIVE_SERVICE "moa"
+#define FNG_PATH_METADATA_ON_EXPIRED "moe"
+#define FNG_PATH_METADATA_ON_SUCCESS "mos"
+#define FNG_PATH_PING "pi"
+#define FNG_PATH_PONG "po"
 
-// Readable State Constants (enum)
-enum DeviceStateType
-{
-    PAYMENT,
-    DEVICE_STATUS,
-    PENDING_PAYMENT,
-    POSTPAID_READY,
-    METADATA_ON_PENDING,
-    METADATA_POSTPAID_READY,
-    METADATA_ON_ACTIVE_SERVICE,
-    METADATA_ON_EXPIRED,
-    METADATA_ON_SUCCESS,
-    INIT,
-    DISPLAY_PIN,
-    VERIFICATION_RESULT,
-    USAGE_RESPONSE,
-    LIMIT_EXCEEDED,
-    NEAR_LIMIT,
-    VERIFICATIONS,
-    PAYMENTS,
-    DISPENSES,
-    USAGES,
-    ENTITIES,
-    ACTIVE_SESSION,
-    ON_ACTIVE_SESSION = ACTIVE_SESSION
-};
+
+#if !defined(FIRMNGIN_NO_LEGACY_NAMES)
+// Names from before FngEvent, so existing sketches compile unchanged.
+using DeviceStateType = FngEvent;
+constexpr FngEvent PAYMENT = FngEvent::Payment;
+constexpr FngEvent DEVICE_STATUS = FngEvent::DeviceStatus;
+constexpr FngEvent PENDING_PAYMENT = FngEvent::PendingPayment;
+constexpr FngEvent POSTPAID_READY = FngEvent::PostpaidReady;
+constexpr FngEvent METADATA_ON_PENDING = FngEvent::MetadataOnPending;
+constexpr FngEvent METADATA_POSTPAID_READY = FngEvent::MetadataPostpaidReady;
+constexpr FngEvent METADATA_ON_ACTIVE_SERVICE = FngEvent::MetadataOnActiveService;
+constexpr FngEvent METADATA_ON_EXPIRED = FngEvent::MetadataOnExpired;
+constexpr FngEvent METADATA_ON_SUCCESS = FngEvent::MetadataOnSuccess;
+constexpr FngEvent INIT = FngEvent::Init;
+constexpr FngEvent DISPLAY_PIN = FngEvent::DisplayPin;
+constexpr FngEvent VERIFICATION_RESULT = FngEvent::VerificationResult;
+constexpr FngEvent USAGE_RESPONSE = FngEvent::UsageResponse;
+constexpr FngEvent LIMIT_EXCEEDED = FngEvent::LimitExceeded;
+constexpr FngEvent NEAR_LIMIT = FngEvent::NearLimit;
+constexpr FngEvent VERIFICATIONS = FngEvent::Verifications;
+constexpr FngEvent PAYMENTS = FngEvent::Payments;
+constexpr FngEvent DISPENSES = FngEvent::Dispenses;
+constexpr FngEvent USAGES = FngEvent::Usages;
+constexpr FngEvent ENTITIES = FngEvent::Entities;
+constexpr FngEvent ACTIVE_SESSION = FngEvent::ActiveSession;
+constexpr FngEvent ON_ACTIVE_SESSION = FngEvent::ActiveSession;
+#define PATH_PAYMENT FNG_PATH_PAYMENT
+#define PATH_DEVICE_STATUS FNG_PATH_DEVICE_STATUS
+#define PATH_PENDING_PAYMENT FNG_PATH_PENDING_PAYMENT
+#define PATH_POSTPAID_READY FNG_PATH_POSTPAID_READY
+#define PATH_DISPENSE FNG_PATH_DISPENSE
+#define PATH_METADATA_ON_PENDING FNG_PATH_METADATA_ON_PENDING
+#define PATH_METADATA_POSTPAID_READY FNG_PATH_METADATA_POSTPAID_READY
+#define PATH_METADATA_ON_ACTIVE_SERVICE FNG_PATH_METADATA_ON_ACTIVE_SERVICE
+#define PATH_METADATA_ON_EXPIRED FNG_PATH_METADATA_ON_EXPIRED
+#define PATH_METADATA_ON_SUCCESS FNG_PATH_METADATA_ON_SUCCESS
+#define PATH_PING FNG_PATH_PING
+#define PATH_PONG FNG_PATH_PONG
+#endif
 
 // Minimal DeviceState class - returns raw payload only
 class DeviceState
 {
 private:
-    String _state;
-    String _rawPayload;
+    FngText _state;
+    FngText _rawPayload;
 
 public:
-    DeviceState(const String &state, const String &rawPayload) : _state(state), _rawPayload(rawPayload) {}
-    String getState() const { return _state; }
-    String getPayload() const { return _rawPayload; }
+    DeviceState(const FngText &state, const FngText &rawPayload) : _state(state), _rawPayload(rawPayload) {}
+    const FngText &getState() const { return _state; }
+    const FngText &getPayload() const { return _rawPayload; }
 };
 
 // Typed payload for verification flow
 class Verifications
 {
 private:
-    String _pin;
-    String _sessionId;
+    FngText _pin;
+    FngText _sessionId;
     int _ttl;
     bool _pinMet;
     bool _preconditionMet;
     bool _valid;
-    String _rawPayload;
+    FngText _rawPayload;
 
 public:
     Verifications() : _pin(""), _sessionId(""), _ttl(0), _pinMet(false), _preconditionMet(false), _valid(false) {}
-    Verifications(const String &jsonPayload);
+    Verifications(const FngText &jsonPayload);
 
     bool isValid() const { return _valid; }
     bool hasPinNumber() const { return _pin.length() > 0; }
     bool hasResult() const { return _valid && _pin.length() == 0; }
-    String pin() const { return _pin; }
-    String sessionId() const { return _sessionId; }
+    const FngText &pin() const { return _pin; }
+    const FngText &sessionId() const { return _sessionId; }
     int ttl() const { return _ttl; }
     bool pinMet() const { return _pinMet; }
     bool preconditionMet() const { return _preconditionMet; }
-    String metadata() const { return _rawPayload; }
+    const FngText &metadata() const { return _rawPayload; }
 };
 
 // Terminal QR wire abbreviations: st=status, amt=amount, od=order id (UUID),
@@ -275,14 +293,14 @@ public:
 class TerminalQR
 {
 public:
-    String orderId;
-    String orderCode;
-    String status;
-    String amount;
-    String qrString;
-    String expiresAt;
+    FngText orderId;
+    FngText orderCode;
+    FngText status;
+    FngText amount;
+    FngText qrString;
+    FngText expiresAt;
 
-    explicit TerminalQR(const String &payload);
+    explicit TerminalQR(const FngText &payload);
     bool isValid() const { return orderCode.length() > 0 || status.length() > 0; }
     bool isPending() const { return status == "pending"; }
     bool isPaid() const { return status == "paid"; }
@@ -298,31 +316,31 @@ public:
 class Payments
 {
 private:
-    String _itemTitle;
-    String _price;
-    String _orderId;
+    FngText _itemTitle;
+    FngText _price;
+    FngText _orderId;
     int _quantity;
     bool _isPending;
     bool _isSuccess;
     bool _isPostPaid;
     bool _isPrePaid;
     bool _valid;
-    String _rawPayload;
+    FngText _rawPayload;
 
 public:
     Payments() : _itemTitle(""), _price(""), _orderId(""), _quantity(1), _isPending(false), _isSuccess(false), _isPostPaid(false), _isPrePaid(false), _valid(false) {}
-    Payments(const String &jsonPayload);
+    Payments(const FngText &jsonPayload);
 
     bool isValid() const { return _valid; }
     bool isPending() const { return _isPending; }
     bool isSuccess() const { return _isSuccess; }
     bool isPostPaid() const { return _isPostPaid; }
     bool isPrePaid() const { return _isPrePaid; }
-    String itemTitle() const { return _itemTitle; }
-    String price() const { return _price; }
-    String orderId() const { return _orderId; }
+    const FngText &itemTitle() const { return _itemTitle; }
+    const FngText &price() const { return _price; }
+    const FngText &orderId() const { return _orderId; }
     int quantity() const { return _quantity; }
-    String metadata() const { return _rawPayload; }
+    const FngText &metadata() const { return _rawPayload; }
 
     void setPending(bool pending) { _isPending = pending; }
     void setSuccess(bool success) { _isSuccess = success; }
@@ -337,24 +355,24 @@ public:
 class Dispenses
 {
 private:
-    String _skus[FIRMNGIN_DISPENSE_MAX_ITEMS];
+    FngText _skus[FIRMNGIN_DISPENSE_MAX_ITEMS];
     int _count;
     bool _valid;
-    String _rawPayload;
+    FngText _rawPayload;
 
 public:
     Dispenses() : _count(0), _valid(false) {}
-    Dispenses(const String &jsonPayload);
+    Dispenses(const FngText &jsonPayload);
 
     bool isValid() const { return _valid; }
     int itemCount() const { return _count; }
-    String skuAt(int index) const
+    FngText skuAt(int index) const
     {
         if (index < 0 || index >= _count)
             return "";
         return _skus[index];
     }
-    String metadata() const { return _rawPayload; }
+    const FngText &metadata() const { return _rawPayload; }
 };
 
 // Typed payload for usage flow
@@ -365,16 +383,16 @@ private:
     int _limit;
     int _remaining;
     int _percentage;
-    String _resetAt;
-    String _granularity;
+    FngText _resetAt;
+    FngText _granularity;
     bool _isNearLimit;
     bool _isLimitExceeded;
     bool _valid;
-    String _rawPayload;
+    FngText _rawPayload;
 
 public:
     Usages() : _used(0), _limit(0), _remaining(0), _percentage(0), _resetAt(""), _granularity(""), _isNearLimit(false), _isLimitExceeded(false), _valid(false) {}
-    Usages(const String &jsonPayload);
+    Usages(const FngText &jsonPayload);
 
     bool isValid() const { return _valid; }
     bool isNormal() const { return _valid && !_isNearLimit && !_isLimitExceeded; }
@@ -384,9 +402,9 @@ public:
     int limit() const { return _limit; }
     int remaining() const { return _remaining; }
     int percentage() const { return _percentage; }
-    String resetAt() const { return _resetAt; }
-    String granularity() const { return _granularity; }
-    String metadata() const { return _rawPayload; }
+    const FngText &resetAt() const { return _resetAt; }
+    const FngText &granularity() const { return _granularity; }
+    const FngText &metadata() const { return _rawPayload; }
 
     void setNearLimit(bool near) { _isNearLimit = near; }
     void setLimitExceeded(bool exceeded) { _isLimitExceeded = exceeded; }
@@ -396,17 +414,17 @@ public:
 class DeviceStates
 {
 private:
-    String _state;
+    FngText _state;
     bool _valid;
-    String _rawPayload;
+    FngText _rawPayload;
 
 public:
     DeviceStates() : _state(""), _valid(false) {}
-    DeviceStates(const String &jsonPayload);
+    DeviceStates(const FngText &jsonPayload);
 
     bool isValid() const { return _valid; }
-    String state() const { return _state; }
-    String metadata() const { return _rawPayload; }
+    const FngText &state() const { return _state; }
+    const FngText &metadata() const { return _rawPayload; }
 
     bool isIdle() const { return _state == "idle"; }
     bool isPendingPayment() const { return _state == "pending_payment"; }
@@ -420,32 +438,32 @@ public:
 class Inits
 {
 private:
-    String _entitiesJson;
-    String _merchantStatus;
-    String _activeOrderId;
+    FngText _entitiesJson;
+    FngText _merchantStatus;
+    FngText _activeOrderId;
     // The audio_output entity's value: this device's stream endpoint, when the device
     // has one.
-    String _audioStreamUrl;
+    FngText _audioStreamUrl;
     int _verificationFlag;
     int _modeFlag;
     int _kioskFlag;
     int _deviceLocalEndFlag;
     bool _valid;
-    String _rawPayload;
+    FngText _rawPayload;
 
 public:
     Inits() : _entitiesJson(""), _merchantStatus(""), _activeOrderId(""), _verificationFlag(0), _modeFlag(1), _kioskFlag(0), _deviceLocalEndFlag(0), _valid(false) {}
-    Inits(const String &jsonPayload);
+    Inits(const FngText &jsonPayload);
 
     bool isValid() const { return _valid; }
-    String entities() const { return _entitiesJson; }
-    String merchantStatus() const { return _merchantStatus; }
-    String activeOrderId() const { return _activeOrderId; }
+    const FngText &entities() const { return _entitiesJson; }
+    const FngText &merchantStatus() const { return _merchantStatus; }
+    const FngText &activeOrderId() const { return _activeOrderId; }
     // wss:// endpoint from the t=6 (audio_output) entity, empty when the device has
     // none. The server owns the host and path prefix, so this beats the derived URL.
-    String audioStreamUrl() const { return _audioStreamUrl; }
+    const FngText &audioStreamUrl() const { return _audioStreamUrl; }
     int verificationFlag() const { return _verificationFlag; }
-    String metadata() const { return _rawPayload; }
+    const FngText &metadata() const { return _rawPayload; }
 
     bool isIdle() const { return _merchantStatus == "idle"; }
     bool isPendingPayment() const { return _merchantStatus == "pending_payment"; }
@@ -467,20 +485,23 @@ public:
 class EntityCommand
 {
 private:
-    String _key;
-    String _value;
+    FngText _key;
+    FngText _value;
     bool _valid;
-    String _rawPayload;
+    FngText _rawPayload;
 
 public:
     EntityCommand() : _key(""), _value(""), _valid(false) {}
-    EntityCommand(const String &key, const String &value)
+    EntityCommand(const FngText &key, const FngText &value)
         : _key(key), _value(value), _valid(true), _rawPayload(value) {}
 
     bool isValid() const { return _valid; }
-    String key() const { return _key; }
-    String value() const { return _value; }
-    String metadata() const { return _rawPayload; }
+    const FngText &key() const { return _key; }
+    const FngText &value() const { return _value; }
+    const FngText &metadata() const { return _rawPayload; }
+    float toFloat() const { return fng_toFloat(_value); }
+    int toInt() const { return fng_toInt(_value); }
+    bool isOn() const { return _value == "1" || _value == "true" || _value == "on"; }
 };
 
 struct FirmnginOtaTransfer;
@@ -550,21 +571,21 @@ typedef std::function<bool(const uint8_t *data, size_t len)> AudioChunkCallbackF
 typedef std::function<void(FirmnginAudioEvent event, const char *detail)> AudioStreamEventCallbackFunction;
 
 // One ON_AUDIO registration: server entity key -> stream event handler.
-typedef std::pair<String, AudioStreamEventCallbackFunction> AudioEntityRegEntry;
+typedef std::pair<FngText, AudioStreamEventCallbackFunction> AudioEntityRegEntry;
 
-typedef std::pair<String, StateCallbackFunction> StateRegEntry;
-typedef std::pair<String, EntityCommandCallbackFunction> EntityRegEntry;
+typedef std::pair<FngText, StateCallbackFunction> StateRegEntry;
+typedef std::pair<FngText, EntityCommandCallbackFunction> EntityRegEntry;
 
 class EntityValue
 {
 private:
-    String _value;
+    FngText _value;
 
 public:
     EntityValue() : _value("") {}
-    EntityValue(const String &value) : _value(value) {}
+    EntityValue(const FngText &value) : _value(value) {}
 
-    String toString() const { return _value; }
+    FngText toString() const { return _value; }
     float toFloat() const { return fng_toFloat(_value); }
     int toInt() const { return fng_toInt(_value); }
     bool isOn() const { return _value == "1" || _value == "true" || _value == "on"; }
@@ -574,35 +595,35 @@ public:
 class Entity
 {
 private:
-    String _key;
+    FngText _key;
 
 public:
     Entity(const char *key)
         : _key(key) {}
-    Entity(const String &key)
+    Entity(const FngText &key)
         : _key(key) {}
     Entity(int key)
-        : _key(String(key)) {}
+        : _key(FngText(key)) {}
 
     // Getters
-    const String &key() const { return _key; }
+    const FngText &key() const { return _key; }
 };
 
 class ActiveSession
 {
 private:
     Firmngin *_instance;
-    String _orderId;
+    FngText _orderId;
     bool _active;
     bool _canRun;
 
 public:
-    ActiveSession(Firmngin *instance, const String &orderId, bool active, bool canRun)
+    ActiveSession(Firmngin *instance, const FngText &orderId, bool active, bool canRun)
         : _instance(instance), _orderId(orderId), _active(active), _canRun(canRun) {}
 
     bool isActive() const { return _active; }
     bool canRun() const { return _canRun; }
-    String orderId() const { return _orderId; }
+    const FngText &orderId() const { return _orderId; }
     EntityValue entity(const char *key) const;
     EntityValue entity(const Entity &entity) const;
     bool endSession();
@@ -687,27 +708,27 @@ inline std::vector<OTACallbackFunction> &deferredOTAStatusRegistrations()
 #define FNGIN_CONCAT_IMPL(a, b) a##b
 #define FNGIN_CONCAT(a, b) FNGIN_CONCAT_IMPL(a, b)
 
-#define FNGIN_ON_STATE(stateName, statePath, stateVar) \
+#define FNGIN_ON_STATE(event, statePath, stateVar) \
     static void FNGIN_CONCAT(_fngin_state_handler_, __LINE__)(DeviceState stateVar); \
     static const bool FNGIN_CONCAT(_fngin_state_reg_, __LINE__) = ([]() { \
         deferredStateRegistrations().emplace_back(statePath, FNGIN_CONCAT(_fngin_state_handler_, __LINE__)); \
         return true; })(); \
     static void FNGIN_CONCAT(_fngin_state_handler_, __LINE__)(DeviceState stateVar)
 
-#define ON_PAYMENT(stateVar) FNGIN_ON_STATE(PAYMENT, "pm", stateVar)
-#define ON_PENDING_PAYMENT(stateVar) FNGIN_ON_STATE(PENDING_PAYMENT, "pp", stateVar)
-#define ON_METADATA_ON_PENDING(stateVar) FNGIN_ON_STATE(METADATA_ON_PENDING, "mop", stateVar)
-#define ON_METADATA_POSTPAID_READY(stateVar) FNGIN_ON_STATE(METADATA_POSTPAID_READY, "mpp", stateVar)
-#define ON_METADATA_ON_ACTIVE_SERVICE(stateVar) FNGIN_ON_STATE(METADATA_ON_ACTIVE_SERVICE, "moa", stateVar)
-#define ON_METADATA_ON_EXPIRED(stateVar) FNGIN_ON_STATE(METADATA_ON_EXPIRED, "moe", stateVar)
-#define ON_METADATA_ON_SUCCESS(stateVar) FNGIN_ON_STATE(METADATA_ON_SUCCESS, "mos", stateVar)
-#define ON_DISPLAY_PIN(stateVar) FNGIN_ON_STATE(DISPLAY_PIN, "dpin", stateVar)
-#define ON_VERIFICATION_RESULT(stateVar) FNGIN_ON_STATE(VERIFICATION_RESULT, "vr", stateVar)
-#define ON_USAGE_RESPONSE(stateVar) FNGIN_ON_STATE(USAGE_RESPONSE, "ur", stateVar)
-#define ON_LIMIT_EXCEEDED(stateVar) FNGIN_ON_STATE(LIMIT_EXCEEDED, "le", stateVar)
-#define ON_NEAR_LIMIT(stateVar) FNGIN_ON_STATE(NEAR_LIMIT, "nl", stateVar)
-#define ON_DEVICE_STATUS_RAW(stateVar) FNGIN_ON_STATE(DEVICE_STATUS, "ds", stateVar)
-#define ON_INIT_RAW(stateVar) FNGIN_ON_STATE(INIT, "init", stateVar)
+#define ON_PAYMENT(stateVar) FNGIN_ON_STATE(FngEvent::Payment, "pm", stateVar)
+#define ON_PENDING_PAYMENT(stateVar) FNGIN_ON_STATE(FngEvent::PendingPayment, "pp", stateVar)
+#define ON_METADATA_ON_PENDING(stateVar) FNGIN_ON_STATE(FngEvent::MetadataOnPending, "mop", stateVar)
+#define ON_METADATA_POSTPAID_READY(stateVar) FNGIN_ON_STATE(FngEvent::MetadataPostpaidReady, "mpp", stateVar)
+#define ON_METADATA_ON_ACTIVE_SERVICE(stateVar) FNGIN_ON_STATE(FngEvent::MetadataOnActiveService, "moa", stateVar)
+#define ON_METADATA_ON_EXPIRED(stateVar) FNGIN_ON_STATE(FngEvent::MetadataOnExpired, "moe", stateVar)
+#define ON_METADATA_ON_SUCCESS(stateVar) FNGIN_ON_STATE(FngEvent::MetadataOnSuccess, "mos", stateVar)
+#define ON_DISPLAY_PIN(stateVar) FNGIN_ON_STATE(FngEvent::DisplayPin, "dpin", stateVar)
+#define ON_VERIFICATION_RESULT(stateVar) FNGIN_ON_STATE(FngEvent::VerificationResult, "vr", stateVar)
+#define ON_USAGE_RESPONSE(stateVar) FNGIN_ON_STATE(FngEvent::UsageResponse, "ur", stateVar)
+#define ON_LIMIT_EXCEEDED(stateVar) FNGIN_ON_STATE(FngEvent::LimitExceeded, "le", stateVar)
+#define ON_NEAR_LIMIT(stateVar) FNGIN_ON_STATE(FngEvent::NearLimit, "nl", stateVar)
+#define ON_DEVICE_STATUS_RAW(stateVar) FNGIN_ON_STATE(FngEvent::DeviceStatus, "ds", stateVar)
+#define ON_INIT_RAW(stateVar) FNGIN_ON_STATE(FngEvent::Init, "init", stateVar)
 #define ON_ENTITY(entity, handler) \
     static const bool FNGIN_CONCAT(_fngin_entity_reg_, __LINE__) = ([]() {  \
         deferredEntityRegistrations().emplace_back(entity.key(), handler);   \
@@ -838,100 +859,210 @@ public:
     LocationUpdate &speed(float value);
 };
 
+class BatchState;
+
+// A command for a device behind this gateway. Copy it to answer later, for example
+// when the radio ACK arrives; confirm() and fail() may be called from any task and
+// only the first answer counts.
+class ChildCommand : public EntityCommand
+{
+private:
+    Firmngin *_gateway = nullptr;
+    FngText _child;
+    FngText _id;
+
+    bool _resolve(bool confirmed, FngText reading) const;
+
+public:
+    ChildCommand() {}
+    ChildCommand(Firmngin *gateway, const GatewayChildCommand &command, const FngText &value)
+        : EntityCommand(command.key, value), _gateway(gateway), _child(command.localDeviceId), _id(command.commandId) {}
+
+    const FngText &childId() const { return _child; }
+    const FngText &id() const { return _id; }
+
+    // The child did it. The value (its own, when it reports one) becomes the entity's.
+    // False when it could not be queued; call again.
+    bool confirm() const;
+    bool confirm(const FngValue &value) const;
+    bool fail() const;
+};
+
+enum class ChildCommandResult : uint8_t { Later, Confirmed, Failed };
+typedef std::function<ChildCommandResult(ChildCommand &)> ChildCommandHandler;
+
+namespace fng_gateway
+{
+    template <class Callback>
+    using CommandResult = decltype(std::declval<Callback &>()(std::declval<ChildCommand &>()));
+
+    template <class Callback, class Result>
+    struct HandlerFor
+    {
+        // An esp_err_t would read as its opposite: ESP_OK is 0.
+        static_assert(std::is_same<Result, bool>::value,
+                      "A child command callback returns bool (true = the child did it, false = it failed), "
+                      "or nothing and calls cmd.confirm() / cmd.fail() later");
+        Callback callback;
+        ChildCommandResult operator()(ChildCommand &command)
+        {
+            return callback(command) ? ChildCommandResult::Confirmed : ChildCommandResult::Failed;
+        }
+    };
+    template <class Callback>
+    struct HandlerFor<Callback, void>
+    {
+        Callback callback;
+        ChildCommandResult operator()(ChildCommand &command)
+        {
+            callback(command);
+            return ChildCommandResult::Later;
+        }
+    };
+    template <class Callback>
+    ChildCommandHandler commandHandler(Callback callback)
+    {
+        return HandlerFor<Callback, CommandResult<Callback>>{std::move(callback)};
+    }
+
+    template <class Callback>
+    struct TakesChildCommand
+    {
+    private:
+        template <class C>
+        static auto test(int) -> decltype(std::declval<C &>()(std::declval<ChildCommand &>()), std::true_type());
+        template <class>
+        static std::false_type test(...);
+
+    public:
+        static const bool value = decltype(test<Callback>(0))::value &&
+                                  !std::is_convertible<Callback, GatewayCommandCallback>::value;
+    };
+
+    // One reading in the form a batch has. Sized to fit, on the heap: callers may be
+    // radio callbacks with little stack.
+    inline FngText encodeReading(const char *key, const char *value)
+    {
+        const size_t capacity = 24 + 6 * (strlen(key) + strlen(value)); // \u00XX at worst
+        std::unique_ptr<char[]> buffer(new (std::nothrow) char[capacity]);
+        if (!buffer) return FngText();
+        fng_json::ArrayBuilder builder(buffer.get(), capacity);
+        builder.reset();
+        if (!builder.add(key, value)) return FngText();
+        return FngText(builder.build());
+    }
+}
+
+// A device behind this gateway, used like Firmngin itself. The id is the child's
+// DEVICE_ID for a hardware pairing or the existing local ID for a legacy route.
+// Declaring one turns gateway mode on.
+//
+//   ChildNode greenhouse(fngin, "greenhouse-1");
+//   greenhouse.pushEntity(1, 27.5);
+//
+// Register callbacks in setup(). They run in Firmngin::loop(). Everything that
+// sends or asks (pushEntity, pushBatchEntities, seen, isBound, isOnline) may be
+// called from any task, such as an ESP-NOW receive callback, but not from an ISR.
+class ChildNode
+{
+private:
+    friend class Firmngin;
+    Firmngin *_gateway;
+    FngText _id;
+
+    ChildNode(Firmngin *gateway, const FngText &localDeviceId) : _gateway(gateway), _id(localDeviceId) {}
+    void _handle(const char *key, ChildCommandHandler handler);
+
+public:
+    ChildNode(Firmngin &gateway, const FngText &localDeviceId);
+
+    const FngText &id() const { return _id; }
+
+    // Queued for the next loop(). False when it will not be sent: the gateway is not
+    // connected yet or the queue is full. Readings are never stored and sent later.
+    bool pushEntity(const FngKey &key, const FngValue &value);
+    bool pushEntity(const FngKey &key, double value, int decimals);
+    BatchState pushBatchEntities();
+
+    // The child was heard, without a reading. Any push or confirm counts as well.
+    bool seen();
+    // Heard longer ago than this: offline. Default 3 minutes.
+    ChildNode &setOfflineAfter(uint32_t ms);
+    // For children that never speak first: called when the child is bound and then
+    // every minute. Return whether it answered.
+    ChildNode &onProbe(std::function<bool()> probe);
+
+    // Return true when the child did it, false when it failed. Or return nothing and
+    // call confirm() / fail() on (a copy of) the command later.
+    template <class Callback>
+    ChildNode &onEntity(const FngKey &key, Callback callback)
+    {
+        if (key.c_str()[0] != '\0') _handle(key.c_str(), fng_gateway::commandHandler(std::move(callback)));
+        return *this;
+    }
+    // Every key without its own onEntity().
+    template <class Callback>
+    ChildNode &onCommand(Callback callback)
+    {
+        _handle("", fng_gateway::commandHandler(std::move(callback)));
+        return *this;
+    }
+
+    // The dashboard assigned this child to this gateway. Needs a connection.
+    bool isBound() const;
+    bool isOnline() const;
+};
+
+// Collects entities and publishes them as one message. send() publishes now and
+// reports the result; without it the destructor publishes, so a chained expression
+// is enough when the result does not matter.
 class BatchState
 {
 private:
     Firmngin *_instance;
     char _buffer[FNG_BATCH_BUFFER_SIZE];
     fng_json::ArrayBuilder _builder;
+    bool _complete = true;
+    FngText _child; // empty: this device itself
 
 public:
-    BatchState(Firmngin *instance) : _instance(instance), _builder(_buffer, sizeof(_buffer))
+    BatchState(Firmngin *instance, const FngText &child = FngText())
+        : _instance(instance), _builder(_buffer, sizeof(_buffer)), _child(child)
     {
         _builder.reset();
     }
 
     ~BatchState();
 
-    BatchState &add(const String &key, const String &value)
+    BatchState(const BatchState &) = delete;
+    BatchState &operator=(const BatchState &) = delete;
+    BatchState &operator=(BatchState &&) = delete;
+    // The builder writes into this object's own buffer, so a move copies the bytes
+    // and points it at the new one. The source must not publish as well.
+    BatchState(BatchState &&other) noexcept
+        : _instance(other._instance), _builder(other._builder, _buffer), _complete(other._complete), _child(std::move(other._child))
     {
-        _builder.add(key.c_str(), value.c_str());
+        memcpy(_buffer, other._buffer, sizeof(_buffer));
+        other._instance = nullptr;
+    }
+
+    BatchState &add(const FngKey &key, const FngValue &value)
+    {
+        if (key.overflowed() || value.overflowed() || !_builder.add(key.c_str(), value.c_str()))
+            _complete = false;
         return *this;
     }
 
-    // Overloads for convenience
-    BatchState &add(const char *key, const char *value)
-    {
-        return add(String(key), String(value));
-    }
-
-    BatchState &add(const String &key, const char *value)
-    {
-        return add(key, String(value));
-    }
-
-    BatchState &add(int key, const String &value)
-    {
-        return add(String(key), value);
-    }
-
-    BatchState &add(int key, const char *value)
-    {
-        return add(String(key), String(value));
-    }
-
-    BatchState &add(const String &key, int value)
-    {
-        return add(key, String(value));
-    }
-
-    BatchState &add(int key, int value)
-    {
-        return add(String(key), String(value));
-    }
-
-    BatchState &add(const String &key, float value)
-    {
-        return add(key, String(value));
-    }
-
-    BatchState &add(int key, float value)
-    {
-        return add(String(key), String(value));
-    }
-
-    BatchState &add(const String &key, double value)
-    {
-        return add(key, String(value));
-    }
-
-    BatchState &add(int key, double value)
-    {
-        return add(String(key), String(value));
-    }
-
-    BatchState &add(const Entity &entity, const char *value)
-    {
-        return add(entity.key(), String(value));
-    }
-
-    BatchState &add(const Entity &entity, int value)
-    {
-        return add(entity.key(), String(value));
-    }
-
-    BatchState &add(const Entity &entity, float value)
-    {
-        return add(entity.key(), String(value));
-    }
-
-    BatchState &add(const Entity &entity, double value)
-    {
-        return add(entity.key(), String(value));
-    }
+    // Publishes once. False when the message was not accepted, or when an entity did
+    // not fit the batch: the ones that fit are still published.
+    bool send();
 
     int count() { return _builder.count(); }
-    void clear() { _builder.clear(); }
+    void clear()
+    {
+        _builder.clear();
+        _complete = true;
+    }
 };
 
 class Firmngin
@@ -947,6 +1078,7 @@ public:
              const char *brokerAddr = FIRMNGIN_SERVER_ADDR, int brokerPort = FIRMNGIN_SERVER_PORT);
     Firmngin(const char *deviceId, const char *deviceKey, const char *caCert, const char *clientCert, const char *privateKey,
              const char *brokerAddr = FIRMNGIN_SERVER_ADDR, int brokerPort = FIRMNGIN_SERVER_PORT);
+    [[deprecated("MQTT fingerprint pinning is unsupported. Pass a CA certificate instead.")]]
     Firmngin(const char *deviceId, const char *deviceKey, const uint8_t *fingerprint, const char *clientCert, const char *privateKey,
              const char *brokerAddr = FIRMNGIN_SERVER_ADDR, int brokerPort = FIRMNGIN_SERVER_PORT);
 #else
@@ -955,10 +1087,26 @@ public:
 #endif
     ~Firmngin();
 
+    // Devices behind this one: see ChildNode. child() is a handle for ids known only
+    // at runtime, such as a sender in a radio packet; it registers nothing.
+    ChildNode child(const FngText &localDeviceId);
+    // Commands for any child without a matching onEntity() or onCommand().
+    template <class Callback, typename std::enable_if<fng_gateway::TakesChildCommand<Callback>::value, int>::type = 0>
+    void onChildCommand(Callback callback)
+    {
+        _gatewayAnyCommand = fng_gateway::commandHandler(std::move(callback));
+        _gatewayAutoEnable();
+    }
+
+    // The gateway protocol itself, for apps that track children on their own.
     // Call before begin(). Gateway sends are realtime-only and never enter an outbox.
     // Call these APIs from setup/loop or callbacks delivered by loop().
     void enableGateway(bool enabled = true);
     bool syncGatewayRoutes();
+    // Opt in before begin(). Sightings are hints only, never authorization.
+    void enableRadioPairing() { _radioPairing = true; _gatewayAutoEnable(); }
+    void noteNearbyChild(const char *id);
+    bool radioCredential(const char *id, FngText &gateway, int64_t &version, FngText &key) const;
     void onGatewayRoutes(GatewayRoutesCallback callback);
     void onChildCommand(GatewayCommandCallback callback);
     bool publishChild(const char *localDeviceId, const char *entitiesJson, const char *sensorAt = nullptr);
@@ -980,7 +1128,7 @@ public:
     //   fngin.printf("temp=%d\n", t);
     CloudLog cloudlog;
     void print(const char *v) { cloudlog.print(v); }
-    void print(const FString &v) { cloudlog.print(v); }
+    void print(const FngText &v) { cloudlog.print(v); }
     void print(int v) { cloudlog.print(v); }
     void print(unsigned int v) { cloudlog.print(v); }
     void print(long v) { cloudlog.print(v); }
@@ -989,7 +1137,7 @@ public:
     void print(double v) { cloudlog.print(v); }
     void print(char v) { cloudlog.print(v); }
     void println(const char *v) { cloudlog.println(v); }
-    void println(const FString &v) { cloudlog.println(v); }
+    void println(const FngText &v) { cloudlog.println(v); }
     void println(int v) { cloudlog.println(v); }
     void println(unsigned int v) { cloudlog.println(v); }
     void println(long v) { cloudlog.println(v); }
@@ -1058,15 +1206,15 @@ public:
     void setHealthStorageSource(FirmnginHealthStorageSource source);
 
     void on(const char *state, StateCallbackFunction callback);
-    void on(DeviceStateType state, StateCallbackFunction callback);
-    void on(DeviceStateType state, VerificationCallbackFunction callback);
-    void on(DeviceStateType state, PaymentCallbackFunction callback);
-    void on(DeviceStateType state, DispenseCallbackFunction callback);
-    void on(DeviceStateType state, UsageCallbackFunction callback);
-    void on(DeviceStateType state, DeviceStateCallbackFunction callback);
-    void on(DeviceStateType state, InitCallbackFunction callback);
-    void on(DeviceStateType state, EntityCommandCallbackFunction callback);
-    void on(DeviceStateType state, ActiveSessionCallbackFunction callback);
+    void on(FngEvent event, StateCallbackFunction callback);
+    void on(FngEvent event, VerificationCallbackFunction callback);
+    void on(FngEvent event, PaymentCallbackFunction callback);
+    void on(FngEvent event, DispenseCallbackFunction callback);
+    void on(FngEvent event, UsageCallbackFunction callback);
+    void on(FngEvent event, DeviceStateCallbackFunction callback);
+    void on(FngEvent event, InitCallbackFunction callback);
+    void on(FngEvent event, EntityCommandCallbackFunction callback);
+    void on(FngEvent event, ActiveSessionCallbackFunction callback);
     void onEntity(const char *key, EntityCommandCallbackFunction callback);
 
     // Opt in before begin() to apply the server's INIT to registered outputs.
@@ -1144,24 +1292,10 @@ public:
     // command reporting does not disable readback on connection.
     void setReportEntityCommands(bool enabled = true);
 
-    bool pushEntity(const char *key, const char *value);
-    bool pushEntity(const char *key, const String &value);
-    bool pushEntity(const char *key, int value);
-    bool pushEntity(const char *key, unsigned long value);
-    bool pushEntity(const char *key, float value);
-    bool pushEntity(const char *key, double value);
-    bool pushEntity(const char *key, float value, int decimals);
-    bool pushEntity(const char *key, double value, int decimals);
-    bool pushEntity(const char *key, bool value);
-    bool pushEntity(const Entity &entity, const char *value);
-    bool pushEntity(const Entity &entity, const String &value);
-    bool pushEntity(const Entity &entity, int value);
-    bool pushEntity(const Entity &entity, unsigned long value);
-    bool pushEntity(const Entity &entity, float value);
-    bool pushEntity(const Entity &entity, double value);
-    bool pushEntity(const Entity &entity, float value, int decimals);
-    bool pushEntity(const Entity &entity, double value, int decimals);
-    bool pushEntity(const Entity &entity, bool value);
+    // key: text, pin number or Entity. value: text, bool ("1"/"0") or any number.
+    bool pushEntity(const FngKey &key, const FngValue &value);
+    // decimals is clamped to 0..6.
+    bool pushEntity(const FngKey &key, double value, int decimals);
     bool updateEntities(const char *jsonPayload);
     // Publish every value this device knows about (the init announce plus anything
     // pushed since) in one batch. Call it after applying init at boot so the server
@@ -1179,7 +1313,7 @@ public:
     // request is sent, otherwise a short literal reason to show the
     // operator ("amount is empty", "digits only", "amount too long",
     // "Failed to sent message").
-    const char *setAmountTerminalQR(const String &amount);
+    const char *setAmountTerminalQR(const FngText &amount);
     // Cancel the QR this device has open. It targets this device's own
     // transaction, so no request id is needed. The result arrives through the
     // existing onTerminalQR/onTerminalPaymentFailed callbacks on /c/{id}/qr
@@ -1231,61 +1365,77 @@ public:
                      UploadErrorCallbackFunction onError = nullptr);
 
 private:
+    friend class BatchState;
+    friend class ChildNode;
+    friend class ChildCommand;
     std::atomic<bool> _gatewayEnabled{false};
+    bool _gatewayOptOut = false;
     std::atomic<bool> _gatewaySynced{false};
-    String _gatewaySession;
-    String _gatewayRouteRequest;
+    FngText _gatewaySession;
+    FngText _gatewayRouteRequest;
+    friend class FirmnginRadioGateway;
+    fng_radio::GatewayBinding _radioBinding;
+    bool _radioPairing = false;
+    struct RadioCredential { FngText gateway, key; int64_t version; };
+    std::map<FngText, RadioCredential> _radioCredentials;
+    std::set<FngText> _nearbyChildren;
+    uint32_t _radioSnapshotMs = 0;
     unsigned long _gatewayLastRequestMs = 0;
     uint32_t _gatewaySequence = 0;
-    std::map<String, GatewayRoute> _gatewayRoutes;
-    std::map<String, uint32_t> _gatewayOnline;
-    bool _gatewayChildReady(const String &id) const;
-    std::map<String, GatewayChildCommand> _gatewayPending;
-    std::map<String, int64_t> _gatewaySeen;
+    fng_gateway::Children _gatewayChildren; // also owns the current routes
+    std::map<FngText, std::map<FngText, ChildCommandHandler>> _gatewayHandlers; // "" = onCommand()
+    ChildCommandHandler _gatewayAnyCommand;
+    void _gatewayAutoEnable();
+    bool _gatewayPush(const FngText &id, FngText reading);
+    bool _gatewaySendReading(const FngText &id, const FngText &reading);
+    void _gatewayResolve(const fng_gateway::Outcome &outcome);
+    ChildCommandHandler _gatewayFindHandler(const GatewayChildCommand &command) const;
+    void _gatewayMaintain();
+    std::map<FngText, uint32_t> _gatewayOnline;
+    bool _gatewayChildReady(const FngText &id) const;
+    std::map<FngText, GatewayChildCommand> _gatewayPending;
+    std::map<FngText, int64_t> _gatewaySeen;
     GatewayRoutesCallback _gatewayRoutesCallback;
     GatewayCommandCallback _gatewayCommandCallback;
-    bool _gatewayPublish(const char *suffix, const String &payload);
-    String _gatewayEnvelope(const char *localDeviceId);
+    bool _gatewayPublish(const char *suffix, const FngText &payload);
+    FngText _gatewayEnvelope(const char *localDeviceId);
     bool _gatewayAck(const GatewayChildCommand &command, const char *result);
-    bool _gatewayHandle(const String &topic, const String &payload);
+    bool _gatewayHandle(const FngText &topic, const FngText &payload);
     void _gatewayConnected();
     void _gatewayTick();
     const char *_deviceId;
     const char *_deviceKey;
     bool _identityLoaded = false;
     bool _runtimeIdentityConfigured = false;
-    bool _runtimeUseFingerprint = false;
-    bool _runtimeUseCA = false;
-    uint8_t _runtimeFingerprint[20] = {0};
-    String _runtimeDeviceId;
-    String _runtimeDeviceKey;
-    String _runtimeClientCert;
-    String _runtimePrivateKey;
-    String _runtimeCaCert;
-    String _runtimeServiceCaCert;
-    String _runtimeDecryptor;
-    String _apiBaseUrl = FIRMNGIN_API_BASE_URL;
+    FngText _runtimeDeviceId;
+    FngText _runtimeDeviceKey;
+    FngText _runtimeClientCert;
+    FngText _runtimePrivateKey;
+    FngText _runtimeCaCert;
+    FngText _runtimeServiceCaCert;
+    FngText _runtimeDecryptor;
+    FngText _apiBaseUrl = FIRMNGIN_API_BASE_URL;
     // Audio gateway base. A provisioning record may replace the whole stream URL
     // through _runtimeAudioStreamUrl; this is what the device falls back to.
-    String _audioStreamBaseUrl = FIRMNGIN_AUDIO_STREAM_BASE_URL;
-    String _runtimeAudioStreamUrl = "";
-    String _runtimeAudioStreamToken = "";
+    FngText _audioStreamBaseUrl = FIRMNGIN_AUDIO_STREAM_BASE_URL;
+    FngText _runtimeAudioStreamUrl = "";
+    FngText _runtimeAudioStreamToken = "";
     // Named audio outputs (multi-speaker). One WebSocket still carries every clip and
     // clips play sequentially, so the active sink switches at audio.start(entity_key)
     // and one playback FIFO serves them all.
     struct SpeakerSink
     {
-        String key;
+        FngText key;
         FirmnginI2s i2s;
     };
     std::vector<SpeakerSink> _speakers;
     struct MicrophoneSource
     {
-        String key;
+        FngText key;
         FirmnginI2s i2s;
     };
     std::vector<MicrophoneSource> _microphones;
-    String _activeSinkKey;
+    FngText _activeSinkKey;
     FirmnginI2s *_activeSink();
     bool _writeActiveSink(const uint8_t *data, size_t len);
     bool _anySinkReady() const;
@@ -1300,7 +1450,7 @@ private:
     std::atomic<bool> _mqttHelloPending{false};
     // Boot-scoped latch: platform MQTT session reached the server at least once.
     std::atomic<bool> _mqttServerReached{false};
-    String _mqttWillTopic;
+    FngText _mqttWillTopic;
     QueueHandle_t _mqttInbox = nullptr;
     SemaphoreHandle_t _mqttLock = nullptr;
     char *_rxTopic[2] = {};
@@ -1311,28 +1461,24 @@ private:
     esp_mqtt_client_handle_t _userMqtt = nullptr;
     volatile bool _userMqttUp = false;
     bool _userMqttTls = true;
-    String _userMqttHost;
-    String _userMqttClientId;
-    String _userMqttUser;
-    String _userMqttPass;
-    String _userMqttWillTopic;
-    String _userMqttWillMsg;
-    String _userMqttCa;
+    FngText _userMqttHost;
+    FngText _userMqttClientId;
+    FngText _userMqttUser;
+    FngText _userMqttPass;
+    FngText _userMqttWillTopic;
+    FngText _userMqttWillMsg;
+    FngText _userMqttCa;
     uint16_t _userMqttPort = 0;
     MqttMessageHandler _userMqttCallback;
     struct UserMqttSub
     {
-        String topic;
+        FngText topic;
         int qos;
     };
     std::vector<UserMqttSub> _userMqttSubs;
 #endif
     uint16_t _userMqttBufferSize = FIRMNGIN_MQTT_CLIENT_DEFAULT_BUFFER_SIZE;
     bool _userMqttInsecure = false;
-
-    unsigned long _delayRetryMQTT = 5000;
-    int maxRetryMQTT = 3;
-    int defaultQos = 1;
 
     // Message stats & monitoring
     volatile uint32_t _msgDroppedCount = 0;
@@ -1343,7 +1489,7 @@ private:
     const unsigned long _msgReconnectBackoffMin = 5000;
     const unsigned long _msgReconnectBackoffMax = 60000;
 
-    String _mqttServer;
+    FngText _mqttServer;
     int _mqttPort;
     bool _mqttNoTls = (FIRMNGIN_NO_TLS != 0);
     bool _insecure = false;
@@ -1352,12 +1498,12 @@ private:
     bool _e2eeEnabled = false;
     uint8_t _e2eeKeyBytes[32] = {0};
     uint8_t _e2eeKeyLen = 0;
-    String _firmwareVersion = FIRMNGIN_FIRMWARE_VERSION;
-    String _firmwareTargetBoard = FIRMNGIN_FIRMWARE_TARGET_BOARD;
-    String _firmwareTargetModel = FIRMNGIN_FIRMWARE_TARGET_MODEL;
-    String _lastSyncedFirmwareVersion;
-    String _topicUpdateEntity;
-    String _topicUpdateEntities;
+    FngText _firmwareVersion = FIRMNGIN_FIRMWARE_VERSION;
+    FngText _firmwareTargetBoard = FIRMNGIN_FIRMWARE_TARGET_BOARD;
+    FngText _firmwareTargetModel = FIRMNGIN_FIRMWARE_TARGET_MODEL;
+    FngText _lastSyncedFirmwareVersion;
+    FngText _topicUpdateEntity;
+    FngText _topicUpdateEntities;
     unsigned long _ntpSyncStartMs = 0;
     bool _ntpSynced = false;
 
@@ -1373,25 +1519,25 @@ private:
     bool _queueFileReady = false;
     unsigned long _lastQueueDrainMs = 0;
     bool _otaEnabled = true;
-    String _otaBaseUrl = FIRMNGIN_OTA_BASE_URL;
-    String _otaFirmwareID;
-    String _otaFirmwareSHA256;
+    FngText _otaBaseUrl = FIRMNGIN_OTA_BASE_URL;
+    FngText _otaFirmwareID;
+    FngText _otaFirmwareSHA256;
 #if defined(FIRMNGIN_HAS_OTA_FIRMWARE_PUBLIC_KEY)
-    String _otaFirmwarePublicKey = OTA_FIRMWARE_PUBLIC_KEY;
+    FngText _otaFirmwarePublicKey = OTA_FIRMWARE_PUBLIC_KEY;
 #else
-    String _otaFirmwarePublicKey;
+    FngText _otaFirmwarePublicKey;
 #endif
-    String _otaFirmwareKeyId = FIRMNGIN_OTA_KEY_ID;
-    String _otaTrustedKeyIds[FNG_OTA_MAX_EXTRA_TRUSTED_KEYS];
-    String _otaTrustedKeyPems[FNG_OTA_MAX_EXTRA_TRUSTED_KEYS];
+    FngText _otaFirmwareKeyId = FIRMNGIN_OTA_KEY_ID;
+    FngText _otaTrustedKeyIds[FNG_OTA_MAX_EXTRA_TRUSTED_KEYS];
+    FngText _otaTrustedKeyPems[FNG_OTA_MAX_EXTRA_TRUSTED_KEYS];
     size_t _otaTrustedKeyCount = 0;
-    String _otaFirmwareVersion;
+    FngText _otaFirmwareVersion;
 
     // OTA boot rollback tracking (NVS via Preferences)
     bool _otaRollbackReady = false;
     bool _otaRollbackPending = false;
     int _otaRollbackBootCount = 0;
-    String _otaLastOkVersion;
+    FngText _otaLastOkVersion;
     uint32_t _otaPendingPartition = 0;
     uint32_t _otaSecurityVersion = 0;      // NVS "sec_ver": durable, raised only after confirmation
     uint32_t _otaNextSecurityVersion = 0;  // NVS "sec_next": candidate value while pending
@@ -1399,14 +1545,14 @@ private:
     bool _otaImagePendingVerify = false;   // running partition state == ESP_OTA_IMG_PENDING_VERIFY
     bool _otaImageConfirmed = false;       // running partition state == ESP_OTA_IMG_VALID
     bool _otaDeadlineReported = false;
-    String _otaBootFirmwareID;
+    FngText _otaBootFirmwareID;
     unsigned long _otaBootReportRetryMs = 0;
     bool _otaRollbackMarkAttemptedThisBoot = false;
     bool _otaRollbackReportPublished = false;
     unsigned long _otaBootStartMs = 0;
-    String _otaBootReportStatus;
-    String _otaBootReportMessage;
-    String _otaBootReportCode;
+    FngText _otaBootReportStatus;
+    FngText _otaBootReportMessage;
+    FngText _otaBootReportCode;
     bool _otaBootPendingReported = false;
     OtaHealthCheck _otaHealthCheck = nullptr;
     void *_otaHealthCtx = nullptr;
@@ -1420,7 +1566,7 @@ private:
     bool _audioUsesBuiltinSink = false;
     // entity_key -> ON_AUDIO handler, so one device stream can serve several
     // audio_output entities.
-    std::map<String, AudioStreamEventCallbackFunction> _audioEntityCallbacks;
+    std::map<FngText, AudioStreamEventCallbackFunction> _audioEntityCallbacks;
     // I2S configured + not yet connected: loop() opens the stream once the clock is
     // synced. Cleared on connect and by closeAudioStream().
     bool _audioAutoConnect = false;
@@ -1449,9 +1595,9 @@ private:
     // True after audio.end until loop() finishes draining the ring at full level.
     bool _audioEndPending = false;
     // The client keeps the config strings by pointer, so they must outlive init().
-    String _audioUrl;
-    String _audioHeaders;
-    String _audioToken;
+    FngText _audioUrl;
+    FngText _audioHeaders;
+    FngText _audioToken;
     uint8_t _audioBufferFrames = FNG_AUDIO_BUFFER_FRAMES;
     uint8_t _audioFramesPerLoop = FNG_AUDIO_FRAMES_PER_LOOP;
     uint16_t _audioWsBufferBytes = FNG_AUDIO_WS_BUFFER_BYTES;
@@ -1465,14 +1611,14 @@ private:
     volatile bool _audioInputStopRequested = false;
     volatile bool _audioInputCancelRequested = false;
     MicrophoneSource *_activeMicrophone = nullptr;
-    String _audioInputCaptureId;
+    FngText _audioInputCaptureId;
 #endif
     void _processAudio();
     void _tryAutoConnectAudio();
-    void _applyAudioStreamUrl(const String &url);
+    void _applyAudioStreamUrl(const FngText &url);
     void _dispatchAudioEntity(const FirmnginAudioEventMessage &message);
     void _notifyAudioEvent(FirmnginAudioEvent event, const char *detail, const char *entityKey = nullptr);
-    String _resolveAudioStreamUrl() const;
+    FngText _resolveAudioStreamUrl() const;
 #if defined(ESP_PLATFORM)
     void _releaseAudioQueues();
     void _stopAudioWs();
@@ -1491,16 +1637,16 @@ private:
     OTAAsyncState _otaAsyncState = OTA_ASYNC_IDLE;
     FirmnginOtaTransfer *_otaTransfer = nullptr;
 
-    bool otaHTTPGet(const char *path, const char *queryParams, String &responseBody);
+    bool otaHTTPGet(const char *path, const char *queryParams, FngText &responseBody);
 
 #if defined(ESP_PLATFORM)
     const char *_caCert = nullptr;
     const char *_clientCert = nullptr;
     const char *_privateKey = nullptr;
-    const uint8_t *_fingerprint = nullptr;
+    bool _unsupportedFingerprint = false;
 #endif
 
-    std::map<String, StateCallbackFunction> _callbacks;
+    std::map<FngText, StateCallbackFunction> _callbacks;
     VerificationCallbackFunction _verificationCallback;
     PaymentCallbackFunction _paymentsCallback;
     DispenseCallbackFunction _dispenseCallback;
@@ -1510,14 +1656,13 @@ private:
     UsageCallbackFunction _usagesCallback;
     DeviceStateCallbackFunction _deviceStateCallback;
     InitCallbackFunction _initCallback;
-    EntityCommandCallbackFunction _entityCallback;
     std::vector<VerificationCallbackFunction> _verificationCallbacks;
     std::vector<PaymentCallbackFunction> _paymentCallbacks;
     std::vector<DispenseCallbackFunction> _dispenseCallbacks;
     std::vector<UsageCallbackFunction> _usageCallbacks;
     std::vector<DeviceStateCallbackFunction> _deviceStateCallbacks;
     std::vector<InitCallbackFunction> _initCallbacks;
-    std::map<String, EntityCommandCallbackFunction> _entityCallbacks;
+    std::map<FngText, EntityCommandCallbackFunction> _entityCallbacks;
     std::vector<EntityCommandCallbackFunction> _entityGlobalCallbacks;
     OTACallbackFunction _otaCallback;
     std::vector<OTACallbackFunction> _otaCallbacks;
@@ -1525,34 +1670,34 @@ private:
     std::atomic<uint32_t> _mqttSession{0};
     FngEntityReaders _entityReaders;
     FngConnectSync _connectSync;
-    String _applyingEntityKey;
+    FngText _applyingEntityKey;
     bool _sendEntityValue(const char *key, const char *value, bool queueable);
-    std::map<String, String> _localEntityValues;
+    std::map<FngText, FngText> _localEntityValues;
     // Keys the device changed locally this boot (rs command or pushEntity).
     // init snapshots and /rs/{pin} are different MQTT topics, so after a
     // reconnect an init generated BEFORE the command can be processed AFTER
     // it; a locally changed key must never regress to the init baseline, or
     // entity()/reportAllEntities() republish a pre-command value that
     // overwrites the newer server state.
-    std::set<String> _locallyDirtyEntities;
-    String _currentOrderId;
-    String _merchantStatus;
+    std::set<FngText> _locallyDirtyEntities;
+    FngText _currentOrderId;
+    FngText _merchantStatus;
     bool _sessionEndRequested = false;
     unsigned long _lastSessionEndAtMs = 0;
     bool _deferredCallbacksLoaded = false;
     std::vector<StateRegEntry> _stateCallbacks;
 
-    void markLocalEntityValue(const String &key, const String &value);
+    void markLocalEntityValue(const FngText &key, const FngText &value);
     void _applyIdentity(const FirmnginIdentityRecord &identity);
     void _Debug(const char *message, bool newLine = true);
-    void _Debug(const String &message, bool newLine = true);
+    void _Debug(const FngText &message, bool newLine = true);
     bool _networkReady() const;
     // CloudLog sink + per-loop counters. _cloudLogTopic lives as long as the
     // device does (built once in begin()); _cloudLogSent counts lines handed
     // to MQTT this loop() pass for cheap loop-level observability.
     bool _cloudLogSink(const char *line, unsigned long tsMs, void *user);
     void _cloudLogDrain();
-    String _cloudLogTopic;
+    FngText _cloudLogTopic;
     size_t _cloudLogSent = 0;
     unsigned long _cloudLogLastAttemptMs = 0;
     // Health schedule, its storage source and the one report buffer. The wire
@@ -1581,31 +1726,8 @@ private:
     void _mqttRxReset(uint8_t which);
 #endif
     bool connectServer();
-    void _applyConnectOutputs(const String &payload, uint32_t receivedSession);
+    void _applyConnectOutputs(const FngText &payload, uint32_t receivedSession);
     void mqttCallback(char *path, uint8_t *payload, unsigned int length, uint32_t receivedSession);
-    String getPathPayment(const String &deviceId);
-    String getPathDispense(const String &deviceId);
-    String getPathDeviceStatus(const String &deviceId);
-    String getPathPendingPayment(const String &deviceId);
-    String getPathPostpaidReady(const String &deviceId);
-    String getPathMetadataOnPending(const String &deviceId);
-    String getPathMetadataPostpaidReady(const String &deviceId);
-    String getPathMetadataOnActiveService(const String &deviceId);
-    String getPathMetadataOnExpired(const String &deviceId);
-    String getPathMetadataOnSuccess(const String &deviceId);
-    String getPathInit(const String &deviceId);
-    String getPathDisplayPIN(const String &deviceId);
-    String getPathVerificationResult(const String &deviceId);
-    String getPathUsageResponse(const String &deviceId);
-    String getPathLimitExceeded(const String &deviceId);
-    String getPathNearLimit(const String &deviceId);
-    String getPathUpdateEntity(const String &deviceId);
-    String getPathUpdateEntities(const String &deviceId);
-    String getPathRequestInit(const String &deviceId);
-    String getPathEntityCommand(const String &deviceId);
-    String getPathSessionEnd(const String &deviceId);
-    String getPathPing(const String &deviceId);
-    String getOTATriggerPath(const String &deviceId);
     void syncTime();
     void setupLWT();
     uint64_t getTimestampMillis(); // Returns Unix epoch milliseconds, or 0 until system time is valid
@@ -1625,7 +1747,7 @@ private:
     bool _enqueueToQueue(const char *topic, const uint8_t *payload, size_t payloadLen, bool retained);
     // corrupt=true only when the record itself is undecodable; a read error
     // leaves it false so the caller keeps the record for a later pass.
-    bool _peekQueueHead(String &topic, String &payload, bool &retained, bool &corrupt);
+    bool _peekQueueHead(FngText &topic, FngText &payload, bool &retained, bool &corrupt);
     void _advanceQueueHead();
     void _drainQueue();
     bool _readQueueHeader(uint16_t &head, uint16_t &tail, uint16_t &count);
@@ -1641,15 +1763,25 @@ private:
     int _otaRunningCandidatePartition() const;
     size_t _otaTrustedKeyList(OtaTrustedKey *out) const;
     void runActiveSessionHandlers();
-    void setMerchantStatus(const String &status);
-    void setCurrentOrder(const String &orderId);
+    void setMerchantStatus(const FngText &status);
+    void setCurrentOrder(const FngText &orderId);
     void clearCurrentSession();
 };
 
+inline bool BatchState::send()
+{
+    if (_instance == nullptr)
+        return false;
+    Firmngin *instance = _instance;
+    _instance = nullptr;
+    if (_child.length() > 0)
+        return instance->_gatewayPush(_child, count() > 0 ? FngText(_builder.build()) : FngText()) && _complete;
+    return instance->updateEntities(_builder.build()) && _complete;
+}
+
 inline BatchState::~BatchState()
 {
-    if (_instance != nullptr)
-        _instance->updateEntities(_builder.build());
+    send();
 }
 
 #endif // FIRMNGINKIT_H

@@ -1,5 +1,5 @@
-#ifndef FIRMNGIN_FS_H
-#define FIRMNGIN_FS_H
+#ifndef FNG_FS_H
+#define FNG_FS_H
 
 // LittleFS mount helper shared by both frameworks.
 //
@@ -99,14 +99,14 @@ inline bool fng_fs_file_exists(const char *path)
 
 // Arduino LittleFS.open("/x") resolves to the VFS path <mount>/x; sketch-side
 // absolute-seeming paths are relative to the mount. Translate the same way.
-inline FString fng_fs_path(const char *path)
+inline FngText fng_fs_path(const char *path)
 {
 #if defined(ESP_PLATFORM)
-    return FString(FNG_FS_MOUNT_BASE) + path;
+    return FngText(FNG_FS_MOUNT_BASE) + path;
 #else
     (void)path;
-    return FString();
+    return FngText();
 #endif
 }
 
-#endif // FIRMNGIN_FS_H
+#endif // FNG_FS_H

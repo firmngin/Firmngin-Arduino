@@ -69,7 +69,7 @@ namespace
 #endif
     }
 
-    bool readTextFile(const char *path, String &out)
+    bool readTextFile(const char *path, FngText &out)
     {
 #if defined(ESP_PLATFORM)
         if (!fileExists(path))
@@ -103,7 +103,7 @@ namespace
 #endif
     }
 
-    bool writeTextFile(const char *path, const String &content)
+    bool writeTextFile(const char *path, const FngText &content)
     {
 #if defined(ESP_PLATFORM)
         if (!ensureIdentityDirectory())
@@ -124,8 +124,8 @@ namespace
     struct EspFileOps
     {
         bool exists(const char *path) { return fileExists(path); }
-        bool read(const char *path, String &out) { return readTextFile(path, out); }
-        bool write(const char *path, const String &content) { return writeTextFile(path, content); }
+        bool read(const char *path, FngText &out) { return readTextFile(path, out); }
+        bool write(const char *path, const FngText &content) { return writeTextFile(path, content); }
 
         bool remove(const char *path)
         {
@@ -157,9 +157,9 @@ namespace
     }
 
 #if defined(ARDUINO) && defined(FIRMNGIN_FACTORY_SERIAL) && (FIRMNGIN_FACTORY_SERIAL != 0)
-    String gMetaBuffer;
-    String gPendingCertKind;
-    String gPendingCertBody;
+    FngText gMetaBuffer;
+    FngText gPendingCertKind;
+    FngText gPendingCertBody;
 #endif
 }
 
@@ -241,9 +241,12 @@ namespace FirmnginIdentity
 #if defined(ARDUINO) && defined(FIRMNGIN_FACTORY_SERIAL) && (FIRMNGIN_FACTORY_SERIAL != 0)
     void pollSerialProvision()
     {
+        // loop() calls this every pass: a half-sent line must not block it for the
+        // Stream default of 1 s, so the read waits at most 50 ms for the newline.
+        Serial.setTimeout(50);
         while (Serial.available() > 0)
         {
-            String line = Serial.readStringUntil('\n');
+            FngText line = Serial.readStringUntil('\n');
             line = fng_trim(line);
             if (line.length() == 0)
                 continue;
@@ -256,7 +259,7 @@ namespace FirmnginIdentity
 
             if (fng_startsWith(line, "FNGIN_META "))
             {
-                String metaLine = fng_substring(line, static_cast<int>(String("FNGIN_META ").length()));
+                FngText metaLine = fng_substring(line, static_cast<int>(FngText("FNGIN_META ").length()));
                 if (fng_startsWith(metaLine, "device_id="))
                 {
                     if (!mountFS(true))
@@ -284,7 +287,7 @@ namespace FirmnginIdentity
 
             if (fng_startsWith(line, "FNGIN_CERT "))
             {
-                int kindStart = static_cast<int>(String("FNGIN_CERT ").length());
+                int kindStart = static_cast<int>(FngText("FNGIN_CERT ").length());
                 int space = fng_indexOf(line, ' ', kindStart);
                 if (space < 0)
                     continue;
@@ -338,8 +341,8 @@ namespace FirmnginIdentity
 
             if (line == "FNGIN_DONE")
             {
-                String apiBaseUrl;
-                String otaBaseUrl;
+                FngText apiBaseUrl;
+                FngText otaBaseUrl;
                 if (!findMetaValue(gMetaBuffer, "api_base_url", apiBaseUrl) || !isValidHttpsBaseUrl(apiBaseUrl))
                 {
                     Serial.println("FNGIN:provision_failed endpoint");

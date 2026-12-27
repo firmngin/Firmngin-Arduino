@@ -104,8 +104,8 @@ void Firmngin::setOtaTrustedKeys(const OtaTrustedKey *keys, size_t count)
     {
         if (keys[i].keyId == nullptr || keys[i].publicKeyPem == nullptr)
             continue;
-        const String keyId(keys[i].keyId);
-        const String pem(keys[i].publicKeyPem);
+        const FngText keyId(keys[i].keyId);
+        const FngText pem(keys[i].publicKeyPem);
         if (keyId.length() == 0 || keyId.length() > FNG_OTA_TRUSTED_KEY_ID_MAX ||
             pem.length() == 0 || pem.length() > FNG_OTA_TRUSTED_KEY_PEM_MAX)
             continue;
@@ -141,12 +141,12 @@ void Firmngin::setOtaHealthCheck(OtaHealthCheck check, void *ctx)
     _otaHealthCtx = ctx;
 }
 
-bool Firmngin::otaHTTPGet(const char *path, const char *queryParams, String &responseBody)
+bool Firmngin::otaHTTPGet(const char *path, const char *queryParams, FngText &responseBody)
 {
-    String fullPath = path;
+    FngText fullPath = path;
     if (queryParams != nullptr && queryParams[0] != '\0')
-        fullPath += String("?") + queryParams;
-    const String url = _otaBaseUrl + fullPath;
+        fullPath += FngText("?") + queryParams;
+    const FngText url = _otaBaseUrl + fullPath;
     if (!fng_startsWith(url, "https://"))
     {
         publishOTAStatus("failed", "OTA requires HTTPS");
@@ -172,7 +172,7 @@ bool Firmngin::otaHTTPGet(const char *path, const char *queryParams, String &res
     const unsigned long timestamp = time(nullptr);
     char ts[24];
     snprintf(ts, sizeof(ts), "%lu", timestamp);
-    const String signature = fng_ota_signature(_deviceId, _deviceKey, fullPath.c_str(), timestamp);
+    const FngText signature = fng_ota_signature(_deviceId, _deviceKey, fullPath.c_str(), timestamp);
     const bool opened =
         esp_http_client_set_header(client, "X-Device-ID", _deviceId) == ESP_OK &&
         esp_http_client_set_header(client, "X-Device-Timestamp", ts) == ESP_OK &&
@@ -208,7 +208,7 @@ bool Firmngin::checkOTA()
                          FNG_OTA_CODE_KEY_UNTRUSTED);
         return false;
     }
-    String path;
+    FngText path;
     if (!fng_ota_manifest_path(_firmwareTargetBoard, _firmwareTargetModel, _firmwareVersion,
                                _otaSecurityVersion, path))
     {
@@ -216,7 +216,7 @@ bool Firmngin::checkOTA()
         return false;
     }
     publishOTAStatus("checking", "Requesting manifest");
-    String body;
+    FngText body;
     if (!otaHTTPGet(path.c_str(), nullptr, body)) return false;
     FirmnginOtaManifest manifest;
     FirmnginOtaManifestV2 v2;
@@ -262,7 +262,7 @@ bool Firmngin::checkOTA()
     _otaFirmwareID = manifest.id;
     _otaFirmwareVersion = manifest.version;
     _otaFirmwareSHA256 = manifest.sha256;
-    const String message = String("Update available: ") + manifest.version;
+    const FngText message = FngText("Update available: ") + manifest.version;
     publishOTAStatus("available", message.c_str());
     return true;
 }
@@ -384,7 +384,7 @@ void Firmngin::_processOTA()
         const bool previousRollbackPending = _otaRollbackPending;
         const int previousRollbackBootCount = _otaRollbackBootCount;
         const uint32_t previousPendingPartition = _otaPendingPartition;
-        const String previousBootFirmwareID = _otaBootFirmwareID;
+        const FngText previousBootFirmwareID = _otaBootFirmwareID;
         const uint32_t previousSecurityVersion = _otaSecurityVersion;
         const uint32_t previousNextSecurityVersion = _otaNextSecurityVersion;
         const bool previousConfirmMarked = _otaConfirmMarked;
@@ -456,10 +456,10 @@ bool Firmngin::publishOTAStatus(const char *status, const char *message,
                                 const char *failureCode)
 {
     // Snapshot before calling application code: callbacks may start another OTA.
-    const String firmwareId = artifactId != nullptr ? artifactId : _otaFirmwareID;
+    const FngText firmwareId = artifactId != nullptr ? artifactId : _otaFirmwareID;
     const char *statusText = status != nullptr ? status : "";
     const char *messageText = message != nullptr ? message : "";
-    if (_debug) _Debug(String("OTA status: ") + statusText + " - " + messageText);
+    if (_debug) _Debug(FngText("OTA status: ") + statusText + " - " + messageText);
     if (_otaCallback) _otaCallback(status, message);
     for (const auto &callback : _otaCallbacks)
         if (callback) callback(status, message);

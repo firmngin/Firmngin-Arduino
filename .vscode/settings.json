@@ -14,5 +14,6 @@
         "initializer_list": "cpp",
         "span": "cpp",
         "memory": "cpp"
-    }
+    },
+    "cmake.sourceDirectory": "/Volumes/Arif_External_Disk/Developments/firmnginkit-library/firmngin"
 }

@@ -4,7 +4,7 @@
 
 void test_fng_append_returns_true_and_keeps_embedded_nul()
 {
-    FString s = "ab";
+    FngText s = "ab";
     const char data[] = {'c', '\0', 'd'};
     TEST_ASSERT_TRUE(fng_append(s, data, sizeof(data)));
     const char expected[] = {'a', 'b', 'c', '\0', 'd'};
@@ -14,7 +14,7 @@ void test_fng_append_returns_true_and_keeps_embedded_nul()
 
 void test_fng_append_zero_length_is_noop()
 {
-    FString s = "ab";
+    FngText s = "ab";
     TEST_ASSERT_TRUE(fng_append(s, "xyz", 0));
     TEST_ASSERT_EQUAL_UINT(2, s.size());
     TEST_ASSERT_EQUAL_MEMORY("ab", s.data(), 2);

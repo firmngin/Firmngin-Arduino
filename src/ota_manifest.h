@@ -41,14 +41,14 @@ struct OtaTrustedKey
 
 struct FirmnginOtaManifest
 {
-    String id;
-    String version;
-    String sha256;
+    FngText id;
+    FngText version;
+    FngText sha256;
     // v2 signed-manifest fields; empty/zero for a v1 response.
-    String board;
-    String model;
-    String keyId;
-    String minVersion;
+    FngText board;
+    FngText model;
+    FngText keyId;
+    FngText minVersion;
     uint64_t size = 0;
     uint32_t securityVersion = 0;
     uint32_t protocol = 0;
@@ -57,8 +57,8 @@ struct FirmnginOtaManifest
 struct FirmnginOtaManifestV2
 {
     FirmnginOtaManifest manifest;
-    String canonical;
-    String signature;
+    FngText canonical;
+    FngText signature;
 };
 
 enum class FirmnginOtaManifestResult { Available, UpToDate, Invalid };
@@ -67,15 +67,15 @@ enum class FirmnginOtaManifestV2Parse { NotV2, Parsed, Invalid };
 // Signature verification is injected so the ESP build uses mbedtls while the
 // native tests can supply a reference verifier without linking mbedtls.
 typedef bool (*FngOtaManifestSignatureVerifier)(const char *publicKeyPem,
-                                                const String &canonical,
-                                                const String &signatureBase64);
+                                                const FngText &canonical,
+                                                const FngText &signatureBase64);
 
 inline bool otaHeaderMatches(const char *key, const char *expected)
 {
     return key != nullptr && expected != nullptr && strcasecmp(key, expected) == 0;
 }
 
-inline bool isValidOTAHash(const String &hash)
+inline bool isValidOTAHash(const FngText &hash)
 {
     if (hash.length() != 64)
         return false;
@@ -112,7 +112,7 @@ inline bool isValidFirmwareID(const char *id)
 // RFC 3986 unreserved percent-encoding for the manifest query string, bounded
 // by the caller-provided buffer.
 inline bool appendOTAQueryParameter(char *query, size_t capacity, size_t &length,
-                                    const char *name, const String &value)
+                                    const char *name, const FngText &value)
 {
     static const char hex[] = "0123456789ABCDEF";
     const size_t nameLength = strlen(name);
@@ -149,7 +149,7 @@ inline bool appendOTAQueryParameter(char *query, size_t capacity, size_t &length
     return true;
 }
 
-inline FirmnginOtaManifestResult fng_parse_ota_manifest(const String &body,
+inline FirmnginOtaManifestResult fng_parse_ota_manifest(const FngText &body,
                                                            FirmnginOtaManifest &out)
 {
     out = FirmnginOtaManifest();
@@ -202,7 +202,7 @@ inline bool fng_ota_parse_bare_uint(const fng_json::Parser &parser, const char *
 
 inline bool fng_ota_read_manifest_string(const fng_json::Parser &parser, const char *key,
                                          bool allowEmpty, char *buffer, size_t capacity,
-                                         String &out)
+                                         FngText &out)
 {
     if (!parser.has(key) || capacity < 2)
         return false;
@@ -215,7 +215,7 @@ inline bool fng_ota_read_manifest_string(const fng_json::Parser &parser, const c
         return false;
     if (length >= capacity - 1)
         return false; // Truncated field: too long.
-    out = String(buffer);
+    out = FngText(buffer);
     return true;
 }
 
@@ -223,7 +223,7 @@ inline bool fng_ota_read_manifest_string(const fng_json::Parser &parser, const c
 // response has no v2 fields so callers can fall back to the legacy parser.
 // A response carrying only one of manifest_canonical/signature is Invalid:
 // v2-shaped fields are never accepted without a signature.
-inline FirmnginOtaManifestV2Parse fng_parse_ota_manifest_v2(const String &body,
+inline FirmnginOtaManifestV2Parse fng_parse_ota_manifest_v2(const FngText &body,
                                                             FirmnginOtaManifestV2 &out)
 {
     out = FirmnginOtaManifestV2();
@@ -293,7 +293,7 @@ inline const char *fng_ota_find_trusted_key(const OtaTrustedKey *keys, size_t co
 // otherwise returns one of the stable FNG_OTA_ERR_* messages.
 inline const char *fng_ota_verify_manifest_v2(const FirmnginOtaManifestV2 &parsed,
                                               const OtaTrustedKey *trustedKeys, size_t trustedKeyCount,
-                                              const String &board, const String &model,
+                                              const FngText &board, const FngText &model,
                                               uint32_t storedSecurityVersion,
                                               FngOtaManifestSignatureVerifier verifySignature,
                                               FirmnginOtaManifest &out,
@@ -334,9 +334,9 @@ inline const char *fng_ota_verify_manifest_v2(const FirmnginOtaManifestV2 &parse
     return nullptr;
 }
 
-inline bool fng_ota_manifest_query(const String &board, const String &model,
-                                   const String &version, uint32_t securityVersion,
-                                   const char *firmwareId, String &path)
+inline bool fng_ota_manifest_query(const FngText &board, const FngText &model,
+                                   const FngText &version, uint32_t securityVersion,
+                                   const char *firmwareId, FngText &path)
 {
     char query[512] = {};
     char digits[16] = {};
@@ -345,27 +345,27 @@ inline bool fng_ota_manifest_query(const String &board, const String &model,
     if ((board.length() && !appendOTAQueryParameter(query, sizeof(query), length, "target_board", board)) ||
         (model.length() && !appendOTAQueryParameter(query, sizeof(query), length, "target_model", model)) ||
         !appendOTAQueryParameter(query, sizeof(query), length, "current_version", version) ||
-        !appendOTAQueryParameter(query, sizeof(query), length, "contract", String("2")) ||
-        !appendOTAQueryParameter(query, sizeof(query), length, "security_version", String(digits)) ||
+        !appendOTAQueryParameter(query, sizeof(query), length, "contract", FngText("2")) ||
+        !appendOTAQueryParameter(query, sizeof(query), length, "security_version", FngText(digits)) ||
         (firmwareId != nullptr && firmwareId[0] != '\0' &&
-         !appendOTAQueryParameter(query, sizeof(query), length, "firmware_id", String(firmwareId))))
+         !appendOTAQueryParameter(query, sizeof(query), length, "firmware_id", FngText(firmwareId))))
         return false;
-    path = String("/manifest?") + query;
+    path = FngText("/manifest?") + query;
     return true;
 }
 
-inline bool fng_ota_manifest_path(const String &board, const String &model,
-                                       const String &version, uint32_t securityVersion,
-                                       String &path)
+inline bool fng_ota_manifest_path(const FngText &board, const FngText &model,
+                                       const FngText &version, uint32_t securityVersion,
+                                       FngText &path)
 {
     return fng_ota_manifest_query(board, model, version, securityVersion, nullptr, path);
 }
 
 // Explicit install path (dashboard trigger / checkOTA + performOTA): asks the
 // server for the signed manifest of exactly this artifact.
-inline bool fng_ota_trigger_manifest_path(const String &board, const String &model,
-                                          const String &version, uint32_t securityVersion,
-                                          const String &firmwareId, String &path)
+inline bool fng_ota_trigger_manifest_path(const FngText &board, const FngText &model,
+                                          const FngText &version, uint32_t securityVersion,
+                                          const FngText &firmwareId, FngText &path)
 {
     if (firmwareId.length() == 0)
         return false;

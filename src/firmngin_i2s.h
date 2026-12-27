@@ -1,5 +1,5 @@
-#ifndef FIRMNGIN_I2S_H
-#define FIRMNGIN_I2S_H
+#ifndef FNG_I2S_H
+#define FNG_I2S_H
 
 #include "fng_compat.h"
 #include <stddef.h>
@@ -27,9 +27,13 @@ enum FirmnginI2sChip
 
 enum FirmnginI2sChannel
 {
-    FIRMNGIN_I2S_LEFT = 0,
-    FIRMNGIN_I2S_RIGHT = 1
+    FNG_I2S_LEFT = 0,
+    FNG_I2S_RIGHT = 1
 };
+
+// Compatibility aliases for the old channel names.
+#define FIRMNGIN_I2S_LEFT FNG_I2S_LEFT
+#define FIRMNGIN_I2S_RIGHT FNG_I2S_RIGHT
 
 // Fluent I2S wrapper tuned for Firmngin playback: 16 kHz, s16, stereo Philips,
 // DMA = 4 descriptors x 320 samples (80 ms, one Firmngin frame per descriptor).
@@ -85,7 +89,7 @@ private:
     uint32_t _sampleRate = 16000;
     uint8_t _dmaDesc = 4;
     uint16_t _dmaSamples = 320;
-    FirmnginI2sChannel _channel = FIRMNGIN_I2S_LEFT;
+    FirmnginI2sChannel _channel = FNG_I2S_LEFT;
     bool _ready = false;
     int16_t _lastLeft = 0;
     int16_t _lastRight = 0;

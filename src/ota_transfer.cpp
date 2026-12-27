@@ -42,7 +42,7 @@ struct FlashWriter
 };
 struct SignatureHeaders
 {
-    String signature, keyHash, sha256;
+    FngText signature, keyHash, sha256;
     bool invalid = false;
     static esp_err_t event(esp_http_client_event_t *event)
     {
@@ -69,7 +69,7 @@ struct SignatureHeaders
     }
 };
 
-bool parsePublicKey(const String &pem, mbedtls_pk_context &key)
+bool parsePublicKey(const FngText &pem, mbedtls_pk_context &key)
 {
     if (pem.length() == 0) return false;
     mbedtls_pk_init(&key);
@@ -89,9 +89,9 @@ struct PublisherKey
 {
     mbedtls_pk_context ctx;
     bool ok = false;
-    explicit PublisherKey(const String &pem) { ok = parsePublicKey(pem, ctx); }
+    explicit PublisherKey(const FngText &pem) { ok = parsePublicKey(pem, ctx); }
     ~PublisherKey() { if (ok) mbedtls_pk_free(&ctx); }
-    bool reset(const String &pem)
+    bool reset(const FngText &pem)
     {
         if (ok)
         {
@@ -105,21 +105,21 @@ struct PublisherKey
     PublisherKey &operator=(const PublisherKey &) = delete;
 };
 
-String publicKeyHash(mbedtls_pk_context &key)
+FngText publicKeyHash(mbedtls_pk_context &key)
 {
     std::vector<unsigned char> der(mbedtls_pk_get_len(&key) * 2 + 128);
     const int length = mbedtls_pk_write_pubkey_der(&key, der.data(), der.size());
     unsigned char digest[32];
     if (length <= 0 || mbedtls_md(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256),
             der.data() + der.size() - length, length, digest) != 0)
-        return String();
+        return FngText();
     char hex[65];
     for (size_t i = 0; i < sizeof(digest); ++i)
         snprintf(hex + 2 * i, 3, "%02x", digest[i]);
-    return String(hex);
+    return FngText(hex);
 }
 
-const char *verifySignature(mbedtls_pk_context &key, const uint8_t digest[32], const String &encoded)
+const char *verifySignature(mbedtls_pk_context &key, const uint8_t digest[32], const FngText &encoded)
 {
     if (encoded.length() == 0 || encoded.length() > 4096)
         return "OTA_SIGNATURE_INVALID: Firmware publisher signature is missing or invalid";
@@ -141,7 +141,7 @@ const char *verifySignature(mbedtls_pk_context &key, const uint8_t digest[32], c
 
 // Manifest signature failures all collapse to the stable OTA_MANIFEST_* code:
 // no detailed oracle on which part of the signed metadata was rejected.
-bool verifyManifestSignature(mbedtls_pk_context &key, const uint8_t digest[32], const String &encoded)
+bool verifyManifestSignature(mbedtls_pk_context &key, const uint8_t digest[32], const FngText &encoded)
 {
     if (encoded.length() == 0 || encoded.length() > 1024)
         return false;
@@ -159,9 +159,9 @@ bool verifyManifestSignature(mbedtls_pk_context &key, const uint8_t digest[32], 
 }
 
 bool openRequest(HttpClient &http, const FirmnginOtaRequest &request,
-                 const String &path, SignatureHeaders *headers, String &error)
+                 const FngText &path, SignatureHeaders *headers, FngText &error)
 {
-    const String url = request.baseUrl + path;
+    const FngText url = request.baseUrl + path;
     auto config = fng_http_config(url.c_str(), request.ca.length() ? request.ca.c_str() : nullptr,
         request.clientCert.length() ? request.clientCert.c_str() : nullptr,
         request.privateKey.length() ? request.privateKey.c_str() : nullptr, request.insecure);
@@ -180,7 +180,7 @@ bool openRequest(HttpClient &http, const FirmnginOtaRequest &request,
     const unsigned long timestamp = time(nullptr);
     char ts[24];
     snprintf(ts, sizeof(ts), "%lu", timestamp);
-    const String signature = fng_ota_signature(request.deviceId.c_str(), request.deviceKey.c_str(),
+    const FngText signature = fng_ota_signature(request.deviceId.c_str(), request.deviceKey.c_str(),
                                                     path.c_str(), timestamp);
     if (esp_http_client_set_header(http.handle, "X-Device-ID", request.deviceId.c_str()) != ESP_OK ||
         esp_http_client_set_header(http.handle, "X-Device-Timestamp", ts) != ESP_OK ||
@@ -196,7 +196,7 @@ bool openRequest(HttpClient &http, const FirmnginOtaRequest &request,
 }
 }
 
-bool fng_ota_public_key_valid(const String &pem)
+bool fng_ota_public_key_valid(const FngText &pem)
 {
     mbedtls_pk_context key;
     if (!parsePublicKey(pem, key)) return false;
@@ -204,12 +204,12 @@ bool fng_ota_public_key_valid(const String &pem)
     return true;
 }
 
-bool fng_ota_verify_manifest_signature(const char *publicKeyPem, const String &canonical,
-                                       const String &signatureBase64)
+bool fng_ota_verify_manifest_signature(const char *publicKeyPem, const FngText &canonical,
+                                       const FngText &signatureBase64)
 {
     if (publicKeyPem == nullptr || canonical.length() == 0)
         return false;
-    const String pem(publicKeyPem);
+    const FngText pem(publicKeyPem);
     PublisherKey key(pem);
     if (!key.ok)
         return false;
@@ -221,12 +221,12 @@ bool fng_ota_verify_manifest_signature(const char *publicKeyPem, const String &c
     return verifyManifestSignature(key.ctx, digest, signatureBase64);
 }
 
-String fng_ota_signature(const char *deviceId, const char *deviceKey, const char *path,
+FngText fng_ota_signature(const char *deviceId, const char *deviceKey, const char *path,
                               unsigned long timestamp)
 {
     char ts[24];
     snprintf(ts, sizeof(ts), "%lu", timestamp);
-    const String message = String(deviceId) + "." + ts + ".GET." + path;
+    const FngText message = FngText(deviceId) + "." + ts + ".GET." + path;
     return fng_hmac_sha256_hex(deviceKey, message.c_str());
 }
 
@@ -300,7 +300,7 @@ bool FirmnginOtaTransfer::execute()
     // Parsed once here and used for the validity check, the key hash and the
     // signature check below.
     PublisherKey publisher(request_.publisherKey);
-    // Recheck the owned copies before any network I/O (Arduino String copies
+    // Recheck the owned copies before any network I/O (text copies
     // can fail allocation without throwing).
     const char *securityError = fng_http_security_error(
         request_.insecure, request_.ca.length() > 0, fng_http_insecure_supported());
@@ -323,7 +323,7 @@ bool FirmnginOtaTransfer::execute()
     const bool explicitInstall = request_.firmware.id.length() > 0;
     if (!explicitInstall)
         send(FirmnginOtaEvent::Status, "checking", "Requesting manifest");
-    String path;
+    FngText path;
     const bool pathOk = explicitInstall
         ? fng_ota_trigger_manifest_path(request_.board, request_.model, request_.currentVersion,
                                         request_.securityVersion, request_.firmware.id, path)
@@ -340,7 +340,7 @@ bool FirmnginOtaTransfer::execute()
         errorCode_ = FNG_OTA_CODE_HTTP_ERROR;
         return false;
     }
-    String body;
+    FngText body;
     const auto result = fng_read_http_body(
         [this, &manifest](char *data, size_t size) {
             return cancelled_ ? -1 : esp_http_client_read(manifest.handle, data, size);
@@ -373,7 +373,7 @@ bool FirmnginOtaTransfer::execute()
             trusted[trustedCount].publicKeyPem = request_.trustedKeyPems[i].c_str();
             ++trustedCount;
         }
-        const String requestedId = request_.firmware.id;
+        const FngText requestedId = request_.firmware.id;
         FirmnginOtaManifest verified;
         bool boardAlias = false;
         const char *verification = fng_ota_verify_manifest_v2(
@@ -395,7 +395,7 @@ bool FirmnginOtaTransfer::execute()
         }
         const char *resolvedPem = fng_ota_find_trusted_key(trusted, trustedCount,
                                                           request_.firmware.keyId.c_str());
-        if (resolvedPem == nullptr || !publisher.reset(String(resolvedPem)))
+        if (resolvedPem == nullptr || !publisher.reset(FngText(resolvedPem)))
         {
             error_ = FNG_OTA_ERR_MANIFEST_SIGNATURE_INVALID;
             errorCode_ = FNG_OTA_CODE_SIGNATURE_INVALID;
@@ -422,7 +422,7 @@ bool FirmnginOtaTransfer::execute()
     // checkOTA(). An explicit trigger never becomes "up to date".
     if (!explicitInstall)
     {
-        const String message = String("Update available: ") + request_.firmware.version;
+        const FngText message = FngText("Update available: ") + request_.firmware.version;
         send(FirmnginOtaEvent::Status, "available", message.c_str());
     }
     if (cancelled_) { error_ = "OTA cancelled"; return false; }
@@ -435,7 +435,7 @@ bool FirmnginOtaTransfer::execute()
     send(FirmnginOtaEvent::Status, "downloading", "Starting firmware download", OTA_ASYNC_DOWNLOADING, 0);
     SignatureHeaders headers;
     HttpClient http;
-    if (!openRequest(http, request_, String("/firmware/") + request_.firmware.id + "/download", &headers, error_))
+    if (!openRequest(http, request_, FngText("/firmware/") + request_.firmware.id + "/download", &headers, error_))
     {
         errorCode_ = FNG_OTA_CODE_HTTP_ERROR;
         return false;

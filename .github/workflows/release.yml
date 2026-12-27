@@ -1,6 +1,8 @@
 name: Release
 
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       version:
@@ -28,66 +30,119 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Validate release version
+      - name: Determine release version
+        id: meta
         env:
+          EVENT_NAME: ${{ github.event_name }}
           INPUT_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
-          if ! printf '%s' "$INPUT_VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
-            echo "Invalid release version: $INPUT_VERSION"
+          version="$(tr -d '[:space:]' < VERSION)"
+          if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "Invalid version in VERSION: $version"
             exit 1
           fi
 
-          VERSION_FILE="$(tr -d '[:space:]' < VERSION)"
-          if [ "$INPUT_VERSION" != "$VERSION_FILE" ]; then
-            echo "Input version ($INPUT_VERSION) must match VERSION ($VERSION_FILE)"
-            exit 1
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            if [ "$INPUT_VERSION" != "$version" ]; then
+              echo "Input version ($INPUT_VERSION) must match VERSION ($version)"
+              exit 1
+            fi
           fi
 
-          if git rev-parse "v$INPUT_VERSION" >/dev/null 2>&1; then
-            echo "Tag v$INPUT_VERSION already exists"
-            exit 1
+          git fetch --tags --force
+          if git rev-parse "v$version" >/dev/null 2>&1; then
+            if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+              echo "Tag v$version already exists"
+              exit 1
+            fi
+            changed="$(git rev-list --count "v$version"..HEAD)"
+            if [ "$changed" -gt 0 ]; then
+              echo "::error::VERSION is still $version (tag v$version already exists) but main has $changed commit(s) since that tag. Bump VERSION, library.properties, library.json, and src/firmngin_version.h before merging."
+              exit 1
+            fi
+            echo "Tag v$version already exists and no changes since it; nothing to release"
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+
+          previous_tag="$(git tag --list 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "previous_tag=$previous_tag" >> "$GITHUB_OUTPUT"
+          echo "should_release=true" >> "$GITHUB_OUTPUT"
+          echo "Releasing v$version (previous: ${previous_tag:-none})"
 
       - name: Verify version manifests
+        if: steps.meta.outputs.should_release == 'true'
         run: python3 scripts/sync_version.py --check
 
       - name: Install PlatformIO
+        if: steps.meta.outputs.should_release == 'true'
         run: pip install platformio
 
       - name: Run native unit tests
+        if: steps.meta.outputs.should_release == 'true'
         working-directory: test/native
         run: pio test -e native -v --without-uploading
 
       - name: Build ESP32 firmware example
+        if: steps.meta.outputs.should_release == 'true'
         run: pio run -e esp32dev
 
-      - name: Create and push tag
+      - name: Generate release notes
+        if: steps.meta.outputs.should_release == 'true'
         env:
-          INPUT_VERSION: ${{ inputs.version }}
+          LLM_API_URL: ${{ secrets.OCR_LLM_URL }}
+          LLM_AUTH_TOKEN: ${{ secrets.OCR_LLM_AUTH_TOKEN }}
+          LLM_MODEL: ${{ vars.OCR_LLM_MODEL }}
+          LLM_USE_ANTHROPIC: ${{ vars.OCR_LLM_USE_ANTHROPIC }}
+        run: |
+          python3 scripts/generate_release_notes.py \
+            --version "${{ steps.meta.outputs.version }}" \
+            --previous-tag "${{ steps.meta.outputs.previous_tag }}" \
+            --output release_notes.md
+
+      - name: Create and push tag
+        if: steps.meta.outputs.should_release == 'true'
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag -a "v$INPUT_VERSION" -m "Release v$INPUT_VERSION"
-          git push origin "v$INPUT_VERSION"
+          git tag -a "v$VERSION" -m "Release v$VERSION"
+          git push origin "v$VERSION"
 
       - name: Create GitHub Release
+        if: steps.meta.outputs.should_release == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          INPUT_VERSION: ${{ inputs.version }}
+          VERSION: ${{ steps.meta.outputs.version }}
         run: |
           set -euo pipefail
-          gh release create "v$INPUT_VERSION" \
-            --title "v$INPUT_VERSION" \
-            --notes "Release v$INPUT_VERSION"
+          gh release create "v$VERSION" \
+            --title "v$VERSION" \
+            --notes-file release_notes.md
 
       - name: Publish to PlatformIO Registry
-        if: ${{ inputs.publish_platformio }}
+        if: steps.meta.outputs.should_release == 'true'
         env:
           PLATFORMIO_AUTH_TOKEN: ${{ secrets.PLATFORMIO_AUTH_TOKEN }}
+          PUBLISH_INPUT: ${{ inputs.publish_platformio }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
+          should_publish=false
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$PUBLISH_INPUT" = "true" ]; then
+            should_publish=true
+          fi
+          if [ "$EVENT_NAME" = "push" ] && [ -n "${PLATFORMIO_AUTH_TOKEN:-}" ]; then
+            should_publish=true
+          fi
+          if [ "$should_publish" != "true" ]; then
+            echo "Skipping PlatformIO publish"
+            exit 0
+          fi
           if [ -z "${PLATFORMIO_AUTH_TOKEN:-}" ]; then
             echo "Missing PLATFORMIO_AUTH_TOKEN secret"
             exit 1

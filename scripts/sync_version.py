@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Sync VERSION file to library.properties, library.json, and firmware headers."""
+"""Sync VERSION to the Arduino manifests, and check the mirrored core header.
+
+src/firmngin_version.h is core-owned (mirrored by scripts/sync_core.sh), so this
+script never writes it: a mismatch means the core needs a version bump and a
+re-sync.
+"""
 
 from __future__ import annotations
 
@@ -40,13 +45,12 @@ def sync_json(version: str) -> None:
 
 
 def sync_version_header(version: str) -> None:
-    VERSION_HEADER.write_text(
-        "#ifndef FIRMNGIN_VERSION_H\n"
-        "#define FIRMNGIN_VERSION_H\n\n"
-        f'#define FIRMNGIN_VERSION "{version}"\n\n'
-        "#endif\n",
-        encoding="utf-8",
-    )
+    current = VERSION_HEADER.read_text(encoding="utf-8") if VERSION_HEADER.exists() else ""
+    if f'FIRMNGIN_VERSION "{version}"' not in current:
+        raise SystemExit(
+            "src/firmngin_version.h does not match VERSION. It is core-owned: bump "
+            "VERSION in firmngin-esp-idf, then run scripts/sync_core.sh here."
+        )
 
 
 def check_sync(version: str) -> bool:

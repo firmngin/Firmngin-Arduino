@@ -1,8 +1,9 @@
-#ifndef FIRMNGIN_CLOUDLOG_H
-#define FIRMNGIN_CLOUDLOG_H
+#ifndef FNG_CLOUDLOG_H
+#define FNG_CLOUDLOG_H
 
 #include "fng_compat.h"
 #include <stdarg.h>
+#include <stdint.h>
 #include <stdio.h>
 
 // CloudLog: `Serial.println` yang sekaligus terkirim ke cloud.
@@ -61,7 +62,7 @@ public:
     size_t pendingLines() const { return _count; }
 
     void print(const char *v) { emit(v != nullptr ? v : "", false); }
-    void print(const FString &v) { emit(v.c_str(), false); }
+    void print(const FngText &v) { emit(v.c_str(), false); }
     void print(int v);
     void print(unsigned int v);
     void print(long v);
@@ -70,7 +71,7 @@ public:
     void print(double v);
     void print(char v);
     void println(const char *v) { emit(v != nullptr ? v : "", true); }
-    void println(const FString &v) { emit(v.c_str(), true); }
+    void println(const FngText &v) { emit(v.c_str(), true); }
     void println(int v);
     void println(unsigned int v);
     void println(long v);
@@ -114,4 +115,4 @@ private:
     bool _open = false; // true while the line above has bytes but no newline yet
 };
 
-#endif // FIRMNGIN_CLOUDLOG_H
+#endif // FNG_CLOUDLOG_H

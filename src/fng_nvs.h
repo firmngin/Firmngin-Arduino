@@ -1,5 +1,5 @@
-#ifndef FIRMNGIN_NVS_H
-#define FIRMNGIN_NVS_H
+#ifndef FNG_NVS_H
+#define FNG_NVS_H
 
 // Pure-ESP-IDF stand-in for the Arduino Preferences class, restricted to the
 // subset the OTA rollback tracker uses. Same namespace/key/type mapping as
@@ -38,7 +38,7 @@ public:
         }
     }
 
-    FString getString(const char *key, const FString &defaultValue = "")
+    FngText getString(const char *key, const FngText &defaultValue = "")
     {
         if (!_opened)
             return defaultValue;
@@ -48,7 +48,7 @@ public:
         std::vector<char> buf(required);
         if (nvs_get_str(_handle, key, buf.data(), &required) != ESP_OK)
             return defaultValue;
-        return FString(buf.data());
+        return FngText(buf.data());
     }
 
     bool getBool(const char *key, bool defaultValue = false)
@@ -69,7 +69,20 @@ public:
         return _opened && nvs_get_u32(_handle, key, &value) == ESP_OK ? value : defaultValue;
     }
 
-    size_t putString(const char *key, const FString &value)
+    uint64_t getULong64(const char *key, uint64_t defaultValue = 0)
+    {
+        uint64_t value = defaultValue;
+        return _opened && nvs_get_u64(_handle, key, &value) == ESP_OK ? value : defaultValue;
+    }
+
+    size_t putULong64(const char *key, uint64_t value)
+    {
+        if (!_opened || _readOnly || nvs_set_u64(_handle, key, value) != ESP_OK)
+            return 0;
+        return commit() == ESP_OK ? sizeof(value) : 0;
+    }
+
+    size_t putString(const char *key, const FngText &value)
     {
         if (!_opened || _readOnly || nvs_set_str(_handle, key, value.c_str()) != ESP_OK)
             return 0;
@@ -138,4 +151,4 @@ private:
 
 #endif // ESP_PLATFORM
 
-#endif // FIRMNGIN_NVS_H
+#endif // FNG_NVS_H

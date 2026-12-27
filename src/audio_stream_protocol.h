@@ -1,5 +1,5 @@
-#ifndef FIRMNGIN_AUDIO_STREAM_PROTOCOL_H
-#define FIRMNGIN_AUDIO_STREAM_PROTOCOL_H
+#ifndef FNG_AUDIO_STREAM_PROTOCOL_H
+#define FNG_AUDIO_STREAM_PROTOCOL_H
 
 #include <stddef.h>
 #include <stdint.h>
@@ -69,34 +69,34 @@ struct FirmnginAudioEventMessage
 //
 // An unknown or malformed frame answers AUDIO_NONE: a later server may add
 // a control type this library does not know, and that must not disturb playback.
-FirmnginAudioEvent firmngin_audio_control_event(const char *payload, size_t len,
+FirmnginAudioEvent fng_audio_control_event(const char *payload, size_t len,
                                                char *entity_key, size_t entity_key_len);
 
 // Expands little-endian signed-16 mono PCM into interleaved L/R without decoding or
 // changing the samples. Returns the stereo byte count, or 0 for invalid buffers.
-size_t firmngin_audio_mono_s16le_to_stereo(const uint8_t *mono, size_t mono_len,
+size_t fng_audio_mono_s16le_to_stereo(const uint8_t *mono, size_t mono_len,
                                            uint8_t *stereo, size_t stereo_len);
 
 // Selects one slot from interleaved stereo signed-32 I2S input and converts the
 // INMP441's MSB-aligned 24-bit sample to the mono signed-16 wire format.
-size_t firmngin_audio_inmp441_to_mono_s16le(const uint8_t *stereo32, size_t stereo32_len,
+size_t fng_audio_inmp441_to_mono_s16le(const uint8_t *stereo32, size_t stereo32_len,
                                             bool right_channel,
                                             uint8_t *mono16, size_t mono16_len);
 
 // Scales every little-endian signed-16 sample by gain_num/gain_den (<= 1). Used to fade
 // a stream's queued tail toward silence, so a stop never clicks mid-waveform.
-void firmngin_audio_fade_s16le(uint8_t *pcm, size_t len, uint32_t gain_num, uint32_t gain_den);
+void fng_audio_fade_s16le(uint8_t *pcm, size_t len, uint32_t gain_num, uint32_t gain_den);
 
 // Continuous cosine fade-out across a PCM span. `pos` is the sample index within a
 // fade of `total` samples (updated in place). Last sample lands on exact silence.
-void firmngin_audio_fade_out_s16le(uint8_t *pcm, size_t len, uint32_t *pos, uint32_t total);
+void fng_audio_fade_out_s16le(uint8_t *pcm, size_t len, uint32_t *pos, uint32_t total);
 
 // Answers false when an input is missing or the result would not fit, so a caller
 // never signs a truncated message.
-bool firmngin_audio_ws_auth_message(const char *device_id, const char *timestamp, const char *path,
+bool fng_audio_ws_auth_message(const char *device_id, const char *timestamp, const char *path,
                                    char *out, size_t out_len);
 
-bool firmngin_audio_stream_id(const char *device_id, const char *device_key,
+bool fng_audio_stream_id(const char *device_id, const char *device_key,
                               char *out, size_t out_len);
 
-#endif // FIRMNGIN_AUDIO_STREAM_PROTOCOL_H
+#endif // FNG_AUDIO_STREAM_PROTOCOL_H

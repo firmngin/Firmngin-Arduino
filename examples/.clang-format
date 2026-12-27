@@ -1,0 +1,7 @@
+# Sketches follow the Arduino look: 2 spaces, function braces on their own line,
+# control-flow braces on the same line.
+BasedOnStyle: InheritParentConfig
+IndentWidth: 2
+ContinuationIndentWidth: 2
+AccessModifierOffset: -2
+BreakBeforeBraces: Linux

@@ -30,7 +30,7 @@ namespace
 
         bool exists(const char *path) { return fs->files.count(path) != 0; }
 
-        bool read(const char *path, String &out)
+        bool read(const char *path, FngText &out)
         {
             auto it = fs->files.find(path);
             if (it == fs->files.end())
@@ -39,7 +39,7 @@ namespace
             return true;
         }
 
-        bool write(const char *path, const String &content)
+        bool write(const char *path, const FngText &content)
         {
             const int index = ++fs->mutations;
             if (index == fs->failAt)
@@ -122,22 +122,22 @@ namespace
         return std::string(prefix) + "-" + tag;
     }
 
-    String pemText(const char *beginMarker, const char *kind, const char *tag, const char *endMarker)
+    FngText pemText(const char *beginMarker, const char *kind, const char *tag, const char *endMarker)
     {
         std::string s = std::string(beginMarker) + "\n" + tagged(kind, tag) + "\n" + endMarker + "\n";
-        return String(s.c_str());
+        return FngText(s.c_str());
     }
 
     FirmnginIdentityRecord makeRecord(const char *tag, bool withCa)
     {
         FirmnginIdentityRecord r;
-        r.deviceId = String(tagged("device", tag).c_str());
-        r.deviceKey = String(tagged("key", tag).c_str());
+        r.deviceId = FngText(tagged("device", tag).c_str());
+        r.deviceKey = FngText(tagged("key", tag).c_str());
         r.tlsMode = withCa ? "ca" : "fingerprint";
         if (withCa)
             r.caCert = pemText("-----BEGIN CERTIFICATE-----", "CA", tag, "-----END CERTIFICATE-----");
         else
-            r.fingerprintHex = String(std::string(40, tag[0] == 'o' ? 'a' : 'b').c_str());
+            r.fingerprintHex = FngText(std::string(40, tag[0] == 'o' ? 'a' : 'b').c_str());
         r.clientCert = pemText("-----BEGIN CERTIFICATE-----", "CLIENT", tag, "-----END CERTIFICATE-----");
         r.privateKey = pemText("-----BEGIN PRIVATE KEY-----", "PRIVATE", tag, "-----END PRIVATE KEY-----");
         r.serviceCaCert = pemText("-----BEGIN CERTIFICATE-----", "SERVICE", tag, "-----END CERTIFICATE-----");

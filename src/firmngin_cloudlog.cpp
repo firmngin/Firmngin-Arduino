@@ -37,7 +37,7 @@ void CloudLog::appendToLine(const char *text, bool newline)
         _tsMs = _clockFn != nullptr ? _clockFn() : 0UL;
         _open = true;
     }
-    // shortcut: cloud lines cap at FNG_CLOUDLOG_LINE_MAX-1 chars; Serial keeps
+    // LIMITATION: cloud lines cap at FNG_CLOUDLOG_LINE_MAX-1 chars; Serial keeps
     // the full text (mirrorSerial above). Raise the cap if cloud lines get cut.
     const size_t room = FNG_CLOUDLOG_LINE_MAX - 1 - _len;
     const size_t take = textLen < room ? textLen : room;

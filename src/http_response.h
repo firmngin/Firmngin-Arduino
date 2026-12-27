@@ -1,5 +1,5 @@
-#ifndef FIRMNGIN_HTTP_RESPONSE_H
-#define FIRMNGIN_HTTP_RESPONSE_H
+#ifndef FNG_HTTP_RESPONSE_H
+#define FNG_HTTP_RESPONSE_H
 
 #include "fng_compat.h"
 
@@ -8,8 +8,8 @@ enum class FirmnginHttpBodyResult { Complete, TooLarge, Incomplete, NoMemory };
 // Read only complete, bounded bodies. The reader returns a byte count, 0 for EOF,
 // or a negative transport error; completion must come from the HTTP parser.
 template <typename Read, typename Complete>
-FirmnginHttpBodyResult firmngin_read_http_body(Read read, Complete complete,
-                                             String &body, size_t limit)
+FirmnginHttpBodyResult fng_read_http_body(Read read, Complete complete,
+                                             FngText &body, size_t limit)
 {
     body = "";
     char buffer[512];
@@ -37,7 +37,7 @@ FirmnginHttpBodyResult firmngin_read_http_body(Read read, Complete complete,
 }
 
 // No global SDK security setting is enabled on the application's behalf.
-inline const char *firmngin_http_security_error(bool insecure, bool hasCA,
+inline const char *fng_http_security_error(bool insecure, bool hasCA,
                                                bool insecureSupported)
 {
     if (insecure && !insecureSupported)

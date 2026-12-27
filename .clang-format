@@ -1,0 +1,18 @@
+# Matches the style src/ is already written in: Allman braces, 4 spaces,
+# right-aligned pointers. Lines are never re-wrapped (ColumnLimit: 0) and includes
+# are never sorted, because include order matters for keys.h and the IDF headers.
+# Keep this file identical to the one in the firmngin-esp-idf core repo.
+BasedOnStyle: LLVM
+Standard: c++11
+IndentWidth: 4
+AccessModifierOffset: -4
+ColumnLimit: 0
+BreakBeforeBraces: Allman
+AllowShortIfStatementsOnASingleLine: WithoutElse
+AlignEscapedNewlines: DontAlign
+AlignTrailingComments:
+  Kind: Leave
+EmptyLineBeforeAccessModifier: Leave
+SortIncludes: Never
+ReflowComments: false
+FixNamespaceComments: false

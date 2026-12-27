@@ -11,9 +11,27 @@ docs/
 
 # User credentials - NEVER commit these!
 **/keys.h
+**/ChildKeys.h
 !src/keys.h.template
+
+# OTA build deliverables written next to the sketch, plus arduino-cli's own
+# per-sketch build folder (<sketch>/build/<fqbn>/)
+*.ino.bin
+ota-payload.json
+build/
 # Local Pi runtime state
 .atl/
 .pi/
+.pi
 .pi-subagents/
 .cursor/
+.commandcode
+.opencodereview/*
+!.opencodereview/rule.json
+.cloudflare
+
+# Tooling artifacts (pi-lens cache, clangd db, macOS junk)
+compile_commands.json
+.cache/
+.DS_Store
+test/native/compile_commands.json

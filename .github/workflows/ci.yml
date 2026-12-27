@@ -1,3 +1,4 @@
+---
 name: CI
 
 on:
@@ -7,18 +8,47 @@ on:
     branches: [main, master, dev]
 
 jobs:
+  version-bump-check:
+    if: >-
+      (github.event_name == 'pull_request' && github.base_ref == 'main')
+      || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+      - name: Verify VERSION is bumped when the released version changed
+        run: |
+          set -euo pipefail
+          git fetch --tags --force
+          version="$(tr -d '[:space:]' < VERSION)"
+          if git rev-parse "v$version" >/dev/null 2>&1; then
+            changed="$(git rev-list --count "v$version"..HEAD)"
+            if [ "$changed" -gt 0 ]; then
+              echo "::error::VERSION is still $version (tag v$version already exists) but HEAD has $changed commit(s) since that tag. Bump VERSION, library.properties, library.json, and src/firmngin_version.h."
+              exit 1
+            fi
+          fi
+          echo "Version gate passed ($version)"
+
   version-check:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - name: Verify version manifests
         run: python3 scripts/sync_version.py --check
 
   native-tests:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
           python-version: "3.11"
       - name: Install PlatformIO
@@ -29,16 +59,26 @@ jobs:
 
   firmware-build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
-        env: [esp32dev]
+        env:
+          - esp32dev
+          - mqttonly
+          - audioexample
+          - audioinputexample
+          - terminalqrexample
+          - gatewayrelayexample
+          - esp32core3
+          - audioinputesp32core3
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
           python-version: "3.11"
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: |
             ~/.platformio
@@ -50,3 +90,30 @@ jobs:
         run: pip install platformio
       - name: Build ${{ matrix.env }}
         run: pio run -e ${{ matrix.env }}
+
+  idf-purity:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: IDF purity gate (no Arduino-only APIs outside compat layer)
+        run: bash scripts/check_idf_purity.sh
+
+  core-drift:
+    # src/ is core-owned and mirrored by scripts/sync_core.sh. Editing it here
+    # instead of in firmngin-esp-idf is the failure this job catches.
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: firmngin/firmngin-esp-idf
+          path: core
+          persist-credentials: false
+      - name: Port src/ must match the core repo
+        run: bash scripts/check_core_drift.sh "$GITHUB_WORKSPACE/core"

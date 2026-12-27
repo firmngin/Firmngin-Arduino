@@ -4,8 +4,8 @@
 // Identity file-set sequencing, shared by the ESP build and the native
 // power-loss simulation tests. The file system is injected as an ops type with:
 //   bool exists(const char *path);
-//   bool read(const char *path, String &out);
-//   bool write(const char *path, const String &content);
+//   bool read(const char *path, FngText &out);
+//   bool write(const char *path, const FngText &content);
 //   bool remove(const char *path);
 //   bool rename(const char *from, const char *to);
 // Every replacement invalidates the active meta first and writes meta last, so
@@ -13,10 +13,6 @@
 // active set validates from it.
 
 #include "identity_meta.h"
-
-#ifndef DEFAULT_MQTT_PORT
-#define DEFAULT_MQTT_PORT 58884
-#endif
 
 typedef bool (*IdentityRecordValidator)(const FirmnginIdentityRecord &record);
 
@@ -65,7 +61,7 @@ struct IdentityStore
 
     bool fileExists(const char *path) { return ops.exists(path); }
 
-    bool readTextFile(const char *path, String &out)
+    bool readTextFile(const char *path, FngText &out)
     {
         if (!ops.exists(path))
         {
@@ -75,7 +71,7 @@ struct IdentityStore
         return ops.read(path, out);
     }
 
-    bool writeTextFile(const char *path, const String &content) { return ops.write(path, content); }
+    bool writeTextFile(const char *path, const FngText &content) { return ops.write(path, content); }
 
     // True when the path is absent after the call. Never assumes a silent remove.
     bool removeFile(const char *path)
@@ -113,7 +109,7 @@ struct IdentityStore
     bool loadRecord(const IdentityPaths &paths, FirmnginIdentityRecord &out)
     {
         out = FirmnginIdentityRecord();
-        String meta;
+        FngText meta;
         if (!readTextFile(paths.meta, meta) || !parseMeta(meta, out))
             return false;
         readTextFile(paths.clientCert, out.clientCert);
@@ -146,7 +142,7 @@ struct IdentityStore
     {
         if (!fileExists(sourcePath))
             return true;
-        String content;
+        FngText content;
         return readTextFile(sourcePath, content) && writeTextFile(destPath, content);
     }
 
@@ -173,7 +169,7 @@ struct IdentityStore
     {
         if (classifyPathSet(source) != ID_SET_VALID)
             return false;
-        String meta, client, priv, ca, service;
+        FngText meta, client, priv, ca, service;
         const bool hasCa = fileExists(source.caCert);
         if (!readTextFile(source.meta, meta) || !readTextFile(source.clientCert, client) ||
             !readTextFile(source.privateKey, priv) || !readTextFile(source.serviceCaCert, service) ||
@@ -246,7 +242,7 @@ struct IdentityStore
             return false;
         if (!removePathSet(layout.backup))
             return false;
-        if (!writeTextFile(layout.marker, String("1")))
+        if (!writeTextFile(layout.marker, FngText("1")))
             return false;
 
         bool backupOK = true;
@@ -299,7 +295,7 @@ struct IdentityStore
         if (!removePathSet(layout.staged))
             return false;
 
-        String meta;
+        FngText meta;
         meta += "device_id=" + record.deviceId + "\n";
         meta += "device_key=" + record.deviceKey + "\n";
         if (record.decryptor.length() > 0)
@@ -309,7 +305,7 @@ struct IdentityStore
             meta += "fingerprint=" + record.fingerprintHex + "\n";
         if (record.brokerAddr.length() > 0)
             meta += "broker=" + record.brokerAddr + "\n";
-        meta += "broker_port=" + String(record.brokerPort > 0 ? record.brokerPort : DEFAULT_MQTT_PORT) + "\n";
+        meta += "broker_port=" + FngText(record.brokerPort > 0 ? record.brokerPort : DEFAULT_MQTT_PORT) + "\n";
         meta += "api_base_url=" + record.apiBaseUrl + "\n";
         meta += "ota_base_url=" + record.otaBaseUrl + "\n";
         if (record.audioStreamUrl.length() > 0)

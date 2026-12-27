@@ -6,7 +6,7 @@
 #include <mbedtls/md.h>
 #endif
 
-String firmngin_hmac_sha256_hex(const char *key, const char *message)
+FngText fng_hmac_sha256_hex(const char *key, const char *message)
 {
 #if defined(ESP_PLATFORM)
     uint8_t hmac_result[32];
@@ -22,11 +22,11 @@ String firmngin_hmac_sha256_hex(const char *key, const char *message)
     for (int i = 0; i < 32; i++)
         snprintf(hex + (i * 2), 3, "%02x", hmac_result[i]);
     hex[64] = '\0';
-    return String(hex);
+    return FngText(hex);
 
 #else
     (void)key;
     (void)message;
-    return String("");
+    return FngText("");
 #endif
 }

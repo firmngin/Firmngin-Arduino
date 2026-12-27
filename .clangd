@@ -1,0 +1,16 @@
+# clangd cannot fully model the Xtensa GCC driver: PlatformIO's compile_commands
+# carry GCC-only flags clang rejects. Drop them for IDE analysis only; the real
+# build still uses the ESP32 xtensa toolchain verbatim.
+# After pio compiledb: python3 scripts/gen_clangd_hosts_entries.py
+CompileFlags:
+  Remove:
+    - -mlongcalls
+    - -mlong-calls
+    - -fstrict-volatile-bitfields
+    - -fno-tree-switch-conversion
+    - -fno-jump-tables
+    - -mtext-section-literals
+    - -mmcu=*
+    - --param=*
+    - -mfix-*
+  Add: [-Wno-unknown-pragmas, -Wno-attributes]

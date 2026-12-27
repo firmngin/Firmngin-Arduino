@@ -12,15 +12,15 @@
 
 struct FirmnginOtaRequest
 {
-    String baseUrl, deviceId, deviceKey;
-    String ca, clientCert, privateKey, publisherKey;
-    String publisherKeyId;
-    String board, model, currentVersion;
+    FngText baseUrl, deviceId, deviceKey;
+    FngText ca, clientCert, privateKey, publisherKey;
+    FngText publisherKeyId;
+    FngText board, model, currentVersion;
     FirmnginOtaManifest firmware;
     // Extra trusted keys (beyond the default publisherKey above); copied so
     // the worker owns its snapshot. Total keys incl. default <= 4.
-    String trustedKeyIds[FNG_OTA_MAX_EXTRA_TRUSTED_KEYS];
-    String trustedKeyPems[FNG_OTA_MAX_EXTRA_TRUSTED_KEYS];
+    FngText trustedKeyIds[FNG_OTA_MAX_EXTRA_TRUSTED_KEYS];
+    FngText trustedKeyPems[FNG_OTA_MAX_EXTRA_TRUSTED_KEYS];
     size_t trustedKeyCount = 0;
     uint32_t securityVersion = 0;
     bool insecure = false;
@@ -40,16 +40,16 @@ struct FirmnginOtaEvent
     const esp_partition_t *partition = nullptr;
 };
 
-bool fng_ota_public_key_valid(const String &pem);
+bool fng_ota_public_key_valid(const FngText &pem);
 
 // Verifies a v2 manifest signature: RSA PKCS#1 v1.5 SHA-256 over the exact
 // manifest_canonical bytes, signature decoded from standard padded Base64.
-bool fng_ota_verify_manifest_signature(const char *publicKeyPem, const String &canonical,
-                                       const String &signatureBase64);
+bool fng_ota_verify_manifest_signature(const char *publicKeyPem, const FngText &canonical,
+                                       const FngText &signatureBase64);
 
 // Device signature of an OTA GET: HMAC-SHA256 over deviceId.timestamp.GET.path,
 // the canonical string firmnginbe verifies.
-String fng_ota_signature(const char *deviceId, const char *deviceKey, const char *path,
+FngText fng_ota_signature(const char *deviceId, const char *deviceKey, const char *path,
                               unsigned long timestamp);
 
 // One task owns all transfer resources. Only fixed-size event copies cross back
@@ -70,7 +70,7 @@ private:
     std::atomic<bool> cancelled_{false};
     bool started_ = false;
     TaskHandle_t owner_ = nullptr;
-    String error_;
+    FngText error_;
     const char *errorCode_ = nullptr;
     bool noUpdate_ = false;
     uint32_t acceptedSecurityVersion_ = 0;
