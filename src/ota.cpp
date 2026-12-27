@@ -51,7 +51,7 @@ void otaCollectInventory(char *slot, size_t slotCap, char *hardware, size_t hard
 {
     slot[0] = hardware[0] = bootloader[0] = '\0';
     const esp_partition_t *running = esp_ota_get_running_partition();
-    if (running != nullptr && running->label != nullptr)
+    if (running != nullptr && running->label[0] != '\0')
         fng_ota_copy_bounded(slot, slotCap, running->label);
     esp_chip_info_t info;
     memset(&info, 0, sizeof(info));
