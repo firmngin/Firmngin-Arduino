@@ -1,4 +1,5 @@
-#pragma once
+#ifndef FNG_EVENT_H
+#define FNG_EVENT_H
 
 #include <functional>
 #include <utility>
@@ -64,3 +65,5 @@ namespace fng_event
             handlers.emplace_back(std::move(callback));
     }
 }
+
+#endif // FNG_EVENT_H

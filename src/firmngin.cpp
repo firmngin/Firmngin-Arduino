@@ -66,8 +66,11 @@ bool fngOtaHandleDeadlineRollback()
         state != ESP_OTA_IMG_PENDING_VERIFY)
         return false;
     SemaphoreHandle_t lock = fngOtaConfirmLock();
-    if (lock != nullptr)
-        xSemaphoreTake(lock, portMAX_DELAY);
+    if (lock == nullptr || xSemaphoreTake(lock, pdMS_TO_TICKS(5000)) != pdTRUE)
+    {
+        g_fngOtaDeadlineBlocked.store(true);
+        return true;
+    }
     if (esp_ota_get_state_partition(running, &state) == ESP_OK &&
         state == ESP_OTA_IMG_PENDING_VERIFY)
     {
@@ -76,8 +79,7 @@ bool fngOtaHandleDeadlineRollback()
         else if (esp_ota_mark_app_invalid_rollback_and_reboot() != ESP_OK)
             g_fngOtaDeadlineBlocked.store(true);
     }
-    if (lock != nullptr)
-        xSemaphoreGive(lock);
+    xSemaphoreGive(lock);
     return true;
 }
 
@@ -421,6 +423,12 @@ void Firmngin::begin()
         Console.println("ERROR: device identity is not configured; connection blocked");
         return;
     }
+#if KEYS_H_AVAILABLE && defined(DECRYPTOR)
+    else
+    {
+        activeDecryptor = DECRYPTOR;
+    }
+#endif
 
     if (!validateDeviceCredentials(_deviceId, _deviceKey))
     {
@@ -488,15 +496,16 @@ void Firmngin::begin()
 #if KEYS_H_AVAILABLE
     if (!_identityLoaded)
     {
-        // CA_CERT/CLIENT_CERT/PRIVATE_KEY in keys.h are static arrays, not
-        // macros, so #ifdef cannot probe them. USE_CA_CERT, set by the
-        // dashboard-issued keys.h, marks a keys.h carrying these blocks; a
-        // child device keys.h has only DEVICE_ID/DEVICE_KEY.
-#if defined(USE_CA_CERT)
+        // Dashboard headers mark the PEM arrays with USE_CA_CERT.
+#if defined(USE_CA_CERT) || defined(CA_CERT)
         if (caCert == nullptr)
             caCert = CA_CERT;
+#endif
+#if defined(USE_CA_CERT) || defined(CLIENT_CERT)
         if (clientCert == nullptr)
             clientCert = CLIENT_CERT;
+#endif
+#if defined(USE_CA_CERT) || defined(PRIVATE_KEY)
         if (privateKey == nullptr)
             privateKey = PRIVATE_KEY;
 #endif
@@ -540,13 +549,16 @@ void Firmngin::begin()
     }
 #endif
 
-    if (activeDecryptor == nullptr || activeDecryptor[0] == '\0' || strlen(activeDecryptor) == 0)
+    _e2eeEnabled = false;
+    if (activeDecryptor == nullptr || activeDecryptor[0] == '\0')
     {
         _e2eeKeyLen = 0;
     }
     else if (!decodeE2EEKey(activeDecryptor, _e2eeKeyBytes, _e2eeKeyLen))
     {
         _e2eeKeyLen = 0;
+        Console.println("ERROR: invalid MQTT payload encryption key; connection blocked");
+        return;
     }
     else
     {
@@ -1952,12 +1964,9 @@ void Firmngin::_otaRollbackSetup()
         _otaRollbackPending = false;
         _otaLastOkVersion = _firmwareVersion;
         _otaRollbackBootCount = 0;
-        if (_otaBootReportStatus.length() == 0)
-        {
-            _otaBootReportStatus = "confirmed";
-            _otaBootReportMessage = "Firmware boot confirmed";
-            _otaBootReportCode = "";
-        }
+        _otaBootReportStatus = "confirmed";
+        _otaBootReportMessage = "Firmware boot confirmed";
+        _otaBootReportCode = "";
         _otaConfirmMarked = false;
     }
     // Save a terminal report before clearing pending so a reset cannot lose it.
@@ -2055,11 +2064,13 @@ void Firmngin::_otaRollbackLoop()
     // Announce the pending candidate once per boot, before the grace-period
     // confirmation; the server needs the attempt even if the device resets.
     if (_otaRollbackPending && !_otaBootPendingReported && _otaBootReportStatus.length() == 0 &&
-        _mqttIsConnected())
+        _mqttIsConnected() &&
+        (_otaBootReportRetryMs == 0 || fng_now_ms() - _otaBootReportRetryMs >= 5000UL))
     {
-        _otaBootPendingReported = true;
+        _otaBootReportRetryMs = fng_now_ms();
         const char *artifactId = _otaBootFirmwareID.length() > 0 ? _otaBootFirmwareID.c_str() : nullptr;
-        if (!publishOTAStatus("boot_pending", "Firmware boot pending confirmation", artifactId))
+        _otaBootPendingReported = publishOTAStatus("boot_pending", "Firmware boot pending confirmation", artifactId);
+        if (!_otaBootPendingReported)
             _Debug("OTA rollback: boot_pending report failed");
     }
 
@@ -2124,6 +2135,10 @@ void Firmngin::_otaRollbackLoop()
     if (res.action != OTA_RB_MARK_VALID)
         return;
 
+    SemaphoreHandle_t lock = fngOtaConfirmLock();
+    if (lock == nullptr || xSemaphoreTake(lock, 0) != pdTRUE)
+        return;
+
     _otaRollbackMarkAttemptedThisBoot = true;
     const bool tracked = _otaRollbackPending;
     if (tracked)
@@ -2134,6 +2149,7 @@ void Firmngin::_otaRollbackLoop()
         if (!_persistOtaRollbackState())
         {
             _otaConfirmMarked = false;
+            xSemaphoreGive(lock);
             _otaBootReportStatus = "failed";
             _otaBootReportMessage = "Rollback state could not be saved";
             _otaBootReportCode = FNG_OTA_CODE_FLASH_WRITE;
@@ -2144,15 +2160,8 @@ void Firmngin::_otaRollbackLoop()
             return;
         }
     }
-    esp_err_t markResult = ESP_OK;
-    {
-        SemaphoreHandle_t lock = fngOtaConfirmLock();
-        if (lock != nullptr)
-            xSemaphoreTake(lock, portMAX_DELAY);
-        markResult = esp_ota_mark_app_valid_cancel_rollback();
-        if (lock != nullptr)
-            xSemaphoreGive(lock);
-    }
+    const esp_err_t markResult = esp_ota_mark_app_valid_cancel_rollback();
+    xSemaphoreGive(lock);
     if (markResult != ESP_OK)
     {
         if (tracked)
@@ -2787,11 +2796,13 @@ void Firmngin::mqttCallback(char *path, uint8_t *payload, unsigned int length, u
         }
     }
 
-    if (stateType == "ur" && (_usagesCallback || !_usageCallbacks.empty()))
+    if ((stateType == "ur" || stateType == "le" || stateType == "nl") && (_usagesCallback || !_usageCallbacks.empty()))
     {
         Usages u(payloadStr);
         if (u.isValid())
         {
+            u.setNearLimit(stateType == "nl");
+            u.setLimitExceeded(stateType == "le");
             if (_usagesCallback)
             {
                 _usagesCallback(u);

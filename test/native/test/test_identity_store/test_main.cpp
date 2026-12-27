@@ -363,6 +363,71 @@ void test_unparseable_active_without_valid_source_is_untouched()
     assertSaveSucceedsAndLoads(base, makeRecord("fresh", true), fng_identity_record_valid);
 }
 
+void test_upgrade_loads_legacy_identity_with_broker_ca_without_writing_flash()
+{
+    MemoryFs fs;
+    MemoryOps ops{&fs};
+    IdentityStore<MemoryOps> oldStore(ops, defaultIdentityLayout(), validateFingerprintCapable);
+    FirmnginIdentityRecord legacy = makeRecord("old", false);
+    legacy.caCert = makeRecord("old", true).caCert;
+    TEST_ASSERT_TRUE(oldStore.save(legacy));
+    const auto before = fs.files;
+
+    IdentityStore<MemoryOps> store(ops);
+    FirmnginIdentityRecord loaded;
+    TEST_ASSERT_TRUE(store.load(loaded));
+    FirmnginIdentityRecord expected = legacy;
+    expected.tlsMode = "ca";
+    expected.fingerprintHex = "";
+    TEST_ASSERT_TRUE(sameIdentity(loaded, expected));
+    TEST_ASSERT_TRUE(fs.files == before);
+    TEST_ASSERT_FALSE(store.save(legacy));
+    TEST_ASSERT_TRUE(fs.files == before);
+}
+
+void test_upgrade_rejects_legacy_identity_without_broker_ca()
+{
+    MemoryFs fs;
+    MemoryOps ops{&fs};
+    IdentityStore<MemoryOps> oldStore(ops, defaultIdentityLayout(), validateFingerprintCapable);
+    TEST_ASSERT_TRUE(oldStore.save(makeRecord("old", false)));
+    const auto before = fs.files;
+
+    IdentityStore<MemoryOps> store(ops);
+    FirmnginIdentityRecord loaded;
+    TEST_ASSERT_FALSE(store.load(loaded));
+    TEST_ASSERT_TRUE(fs.files == before);
+}
+
+void test_upgrade_recovers_legacy_backup_with_broker_ca()
+{
+    MemoryFs fs;
+    MemoryOps ops{&fs};
+    IdentityStore<MemoryOps> oldStore(ops, defaultIdentityLayout(), validateFingerprintCapable);
+    FirmnginIdentityRecord legacy = makeRecord("old", false);
+    legacy.caCert = makeRecord("old", true).caCert;
+    TEST_ASSERT_TRUE(oldStore.save(legacy));
+    const auto &active = oldStore.layout.active;
+    const auto &backup = oldStore.layout.backup;
+    TEST_ASSERT_TRUE(ops.rename(active.meta, backup.meta));
+    TEST_ASSERT_TRUE(ops.rename(active.clientCert, backup.clientCert));
+    TEST_ASSERT_TRUE(ops.rename(active.privateKey, backup.privateKey));
+    TEST_ASSERT_TRUE(ops.rename(active.caCert, backup.caCert));
+    TEST_ASSERT_TRUE(ops.rename(active.serviceCaCert, backup.serviceCaCert));
+    TEST_ASSERT_TRUE(ops.write(oldStore.layout.marker, FngText("1")));
+
+    IdentityStore<MemoryOps> store(ops);
+    FirmnginIdentityRecord loaded;
+    TEST_ASSERT_TRUE(store.load(loaded));
+    TEST_ASSERT_EQUAL_STRING("ca", loaded.tlsMode.c_str());
+    TEST_ASSERT_EQUAL_STRING(legacy.caCert.c_str(), loaded.caCert.c_str());
+    TEST_ASSERT_FALSE(fs.files.count(oldStore.layout.marker));
+    // Read the original record with the legacy validator, without applying the
+    // current firmware's load-time conversion a second time.
+    TEST_ASSERT_TRUE(oldStore.loadRecord(active, loaded));
+    TEST_ASSERT_TRUE(sameIdentity(loaded, legacy));
+}
+
 void test_save_succeeds_on_top_of_stale_marker_and_unparseable_active()
 {
     MemoryFs base;
@@ -393,6 +458,9 @@ int main(int argc, char **argv)
     RUN_TEST(test_first_save_power_loss_and_failure_matrix);
     RUN_TEST(test_fingerprint_without_ca_is_valid_and_survives_power_loss);
     RUN_TEST(test_unparseable_active_without_valid_source_is_untouched);
+    RUN_TEST(test_upgrade_loads_legacy_identity_with_broker_ca_without_writing_flash);
+    RUN_TEST(test_upgrade_rejects_legacy_identity_without_broker_ca);
+    RUN_TEST(test_upgrade_recovers_legacy_backup_with_broker_ca);
     RUN_TEST(test_save_succeeds_on_top_of_stale_marker_and_unparseable_active);
     return UNITY_END();
 }

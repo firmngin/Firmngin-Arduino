@@ -131,7 +131,7 @@ inline size_t _extractString(const char* start, const char* end, char* out, size
                     }
                     start += 4; // now on the last hex digit
                     // A high surrogate must be followed by \uDC00-\uDFFF; combine both.
-                    if (cp >= 0xD800 && cp <= 0xDBFF && start + 6 < end &&
+                    if (cp >= 0xD800 && cp <= 0xDBFF && end - start > 6 &&
                         start[1] == '\\' && start[2] == 'u') {
                         uint32_t low = 0;
                         if (_parseHex4(start + 2, end, low) && low >= 0xDC00 && low <= 0xDFFF) {
@@ -139,6 +139,8 @@ inline size_t _extractString(const char* start, const char* end, char* out, size
                             start += 6;
                         }
                     }
+                    if (cp >= 0xD800 && cp <= 0xDFFF)
+                        cp = 0xFFFD;
                     _appendUtf8(cp, out, w, maxLen);
                     break;
                 }

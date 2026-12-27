@@ -484,7 +484,8 @@ void Firmngin::_mqttAfterConnect()
     // LWT were issued. Latched for this boot so a later brief disconnect cannot
     // block OTA confirmation.
     _mqttServerReached.store(true);
-    Console.println("Successfully connected");
+    if (_debug)
+        Console.println("Successfully connected");
     const uint32_t session = _mqttSession.load();
     syncFirmwareInfo();
     if (!_mqttUp || session != _mqttSession.load()) return;

@@ -12,44 +12,51 @@
 void setUp() { fng_text_fail_alloc() = false; }
 void tearDown() { fng_text_fail_alloc() = false; }
 
-static const char *const TEXT_23 = "12345678901234567890123";
-static const char *const TEXT_24 = "123456789012345678901234";
+static const char *const kText23 = "12345678901234567890123";
+static const char *const kText24 = "123456789012345678901234";
 
 void test_inline_boundary_needs_no_heap()
 {
     fng_text_fail_alloc() = true;
-    FngText fits(TEXT_23);
-    TEST_ASSERT_EQUAL_STRING(TEXT_23, fits.c_str());
-    FngText tooLong(TEXT_24);
+    FngText fits(kText23);
+    TEST_ASSERT_EQUAL_STRING(kText23, fits.c_str());
+    FngText tooLong(kText24);
     TEST_ASSERT_TRUE(tooLong.isEmpty());
     TEST_ASSERT_EQUAL_STRING("", tooLong.c_str());
     fng_text_fail_alloc() = false;
     fits += '4';
-    TEST_ASSERT_EQUAL_STRING(TEXT_24, fits.c_str());
+    TEST_ASSERT_EQUAL_STRING(kText24, fits.c_str());
     TEST_ASSERT_EQUAL_UINT(24, fits.length());
 }
 
 void test_failed_append_keeps_the_text()
 {
-    FngText text(TEXT_23);
+    FngText text(kText23);
     fng_text_fail_alloc() = true;
     TEST_ASSERT_FALSE(text.concat("x"));
     TEST_ASSERT_FALSE(text.reserve(100));
-    TEST_ASSERT_EQUAL_STRING(TEXT_23, text.c_str());
+    TEST_ASSERT_EQUAL_STRING(kText23, text.c_str());
     fng_text_fail_alloc() = false;
     text += "4";
     fng_text_fail_alloc() = true;
     const std::string big(500, 'x');
     TEST_ASSERT_FALSE(text.concat(big));
-    TEST_ASSERT_EQUAL_STRING(TEXT_24, text.c_str());
+    TEST_ASSERT_EQUAL_STRING(kText24, text.c_str());
 }
 
 void test_failed_assignment_never_keeps_the_old_value()
 {
     FngText secret("old");
     fng_text_fail_alloc() = true;
-    secret = TEXT_24;
+    secret = kText24;
     TEST_ASSERT_EQUAL_STRING("", secret.c_str());
+}
+
+void test_reserve_rejects_capacity_without_room_for_terminator()
+{
+    FngText text(kText24);
+    TEST_ASSERT_FALSE(text.reserve(SIZE_MAX));
+    TEST_ASSERT_EQUAL_STRING(kText24, text.c_str());
 }
 
 void test_own_content_can_be_the_source()
@@ -71,7 +78,7 @@ void test_own_content_can_be_the_source()
 
 void test_copy_and_move()
 {
-    FngText heap(TEXT_24);
+    FngText heap(kText24);
     const char *memory = heap.c_str();
     FngText moved(std::move(heap));
     TEST_ASSERT_EQUAL_PTR(memory, moved.c_str());
@@ -153,6 +160,9 @@ void test_topic_is_whole_or_absent()
     TEST_ASSERT_EQUAL_STRING("/d/device7/psb", topic);
     TEST_ASSERT_FALSE(fng_topic(topic, sizeof(topic), "d", "device789", "psb"));
     TEST_ASSERT_EQUAL_STRING("", topic);
+    TEST_ASSERT_FALSE(fng_topic(topic, sizeof(topic), nullptr, "device7", "psb"));
+    TEST_ASSERT_FALSE(fng_topic(topic, sizeof(topic), "d", "device7", nullptr));
+    TEST_ASSERT_EQUAL_STRING("", topic);
 }
 
 struct Relay
@@ -228,6 +238,7 @@ int main()
     UNITY_BEGIN();
     RUN_TEST(test_inline_boundary_needs_no_heap);
     RUN_TEST(test_failed_append_keeps_the_text);
+    RUN_TEST(test_reserve_rejects_capacity_without_room_for_terminator);
     RUN_TEST(test_failed_assignment_never_keeps_the_old_value);
     RUN_TEST(test_own_content_can_be_the_source);
     RUN_TEST(test_copy_and_move);

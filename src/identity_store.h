@@ -106,7 +106,8 @@ struct IdentityStore
         return ops.rename(from, to) && fileExists(to) && !fileExists(from);
     }
 
-    bool loadRecord(const IdentityPaths &paths, FirmnginIdentityRecord &out)
+private:
+    bool loadRecord(const IdentityPaths &paths, FirmnginIdentityRecord &out, bool allowLegacy)
     {
         out = FirmnginIdentityRecord();
         FngText meta;
@@ -114,17 +115,31 @@ struct IdentityStore
             return false;
         readTextFile(paths.clientCert, out.clientCert);
         readTextFile(paths.privateKey, out.privateKey);
-        readTextFile(paths.caCert, out.caCert);
+        const bool brokerCaLoaded = readTextFile(paths.caCert, out.caCert);
         readTextFile(paths.serviceCaCert, out.serviceCaCert);
+
+        // Older firmware accepted this label but used the stored broker CA for
+        // MQTT. Keep the original files readable by the previous OTA slot.
+        if (allowLegacy && out.tlsMode == "fingerprint" && isHexValue(out.fingerprintHex, 40) &&
+            brokerCaLoaded && isCertificatePEM(out.caCert))
+        {
+            out.tlsMode = "ca";
+            out.fingerprintHex = "";
+        }
         return validate(out);
+    }
+
+public:
+    bool loadRecord(const IdentityPaths &paths, FirmnginIdentityRecord &out)
+    {
+        return loadRecord(paths, out, false);
     }
 
     IdentitySetStatus classifyPathSet(const IdentityPaths &paths)
     {
-        // VALID comes from the record loader alone (a fingerprint identity has
-        // no ca file). File presence only separates NONE/PARTIAL/INVALID.
+        // File presence only separates NONE/PARTIAL/INVALID after validation.
         FirmnginIdentityRecord record;
-        if (loadRecord(paths, record))
+        if (loadRecord(paths, record, true))
             return ID_SET_VALID;
         const bool meta = fileExists(paths.meta);
         const bool client = fileExists(paths.clientCert);
@@ -159,7 +174,7 @@ struct IdentityStore
         if (!restored)
             return false;
         FirmnginIdentityRecord record;
-        return loadRecord(layout.active, record);
+        return loadRecord(layout.active, record, true);
     }
 
     // Install a complete, validated source (.next or .bak) over the active set.
@@ -193,7 +208,7 @@ struct IdentityStore
         if (!writeTextFile(layout.active.meta, meta))
             return false;
         FirmnginIdentityRecord installed;
-        return loadRecord(layout.active, installed);
+        return loadRecord(layout.active, installed, true);
     }
 
     // True when the caller may proceed: active is usable or nothing validated.
@@ -331,7 +346,7 @@ struct IdentityStore
     bool load(FirmnginIdentityRecord &out)
     {
         recoverInterruptedCommit();
-        return loadRecord(layout.active, out);
+        return loadRecord(layout.active, out, true);
     }
 };
 

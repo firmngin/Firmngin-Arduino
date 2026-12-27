@@ -11,7 +11,7 @@ Connect an ESP32 to [Firmngin](https://firmngin.dev) over Wi-Fi or Ethernet with
 - **Arduino IDE**: Search for **firmngin** in Library Manager or install the [release ZIP](https://github.com/firmngin/Firmngin-Arduino/releases) via **Sketch → Include Library → Add .ZIP Library**.
 - **PlatformIO**: Add `firmngin/firmngin` to `lib_deps` in `platformio.ini`.
 
-On a 4 MB ESP32, the firmware can exceed the default app slot. Check the [partition guide](docs/flash-partitions.md) before uploading. OTA requires two app slots.
+The Core 3 audio examples use a [4 MB partition table](partitions.csv) with two 1,792 KiB OTA slots and 384 KiB for LittleFS. If your device uses the smaller default slots, back up LittleFS and flash the new table and firmware over USB. An OTA update alone cannot resize the slots.
 
 ## Quick start
 

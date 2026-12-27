@@ -21,7 +21,7 @@ class FirmnginDiscoveryCLI {
 
     uint8_t stateOf(const FngText &id) {
         if (radio.authenticated(id)) return AUTHENTICATED;
-        return cloud.child(id).isBound() ? AWAITING : UNVERIFIED;
+        return radio.isBound(id) ? AWAITING : UNVERIFIED;
     }
     const char *stateText(uint8_t state) {
         if (state == AUTHENTICATED) return "authenticated";
@@ -112,7 +112,7 @@ class FirmnginDiscoveryCLI {
         } else if (cmd == "bound") {
             unsigned count = 0;
             for (const auto &id : routes) {
-                if (!cloud.child(id).isBound()) continue;
+                if (!radio.isBound(id)) continue;
                 Console.printf("%s  %s\n", id.c_str(), stateText(stateOf(id)));
                 ++count;
             }

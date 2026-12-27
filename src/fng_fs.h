@@ -73,7 +73,8 @@ inline bool fng_fs_mount(bool allowFormat = false)
     conf.format_if_mount_failed = false;
     if (esp_vfs_littlefs_register(&conf) == ESP_OK)
         return true;
-    if (!fng_fs_mount_needs_format(true, fng_fs_partition_blank(), allowFormat))
+    const bool partitionBlank = !allowFormat && fng_fs_partition_blank();
+    if (!fng_fs_mount_needs_format(true, partitionBlank, allowFormat))
         return false;
     if (esp_littlefs_format(FNG_FS_PARTITION_LABEL) != ESP_OK)
         return false;

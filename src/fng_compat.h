@@ -51,7 +51,10 @@ inline FngText fng_substring(const FngText &s, int from, int to = -1)
         return s.substring(static_cast<size_t>(from));
     return from >= to ? FngText() : s.substring(static_cast<size_t>(from), static_cast<size_t>(to));
 }
-inline bool fng_startsWith(const FngText &s, const char *prefix) { return strncmp(s.c_str(), prefix, strlen(prefix)) == 0; }
+inline bool fng_startsWith(const FngText &s, const char *prefix)
+{
+    return prefix != nullptr && strncmp(s.c_str(), prefix, strlen(prefix)) == 0;
+}
 inline bool fng_endsWith(const FngText &s, const char *suffix) { return s.endsWith(suffix); }
 inline bool fng_equalsIgnoreCase(const FngText &a, const FngText &b) { return a.equalsIgnoreCase(b); }
 inline FngText fng_trim(const FngText &s)

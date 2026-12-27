@@ -126,6 +126,10 @@ typedef std::function<void(const char *topic, const uint8_t *payload, unsigned i
 // Check if keys.h exists for mTLS support
 #if __has_include("keys.h")
 #define KEYS_H_AVAILABLE 1
+#if defined(ESP_PLATFORM) && !defined(ARDUINO) && !defined(PROGMEM)
+// The dashboard uses Arduino-compatible declarations; IDF puts const data in flash.
+#define PROGMEM
+#endif
 #include "keys.h"
 #else
 #define KEYS_H_AVAILABLE 0
@@ -1377,6 +1381,7 @@ private:
     fng_radio::GatewayBinding _radioBinding;
     bool _radioPairing = false;
     struct RadioCredential { FngText gateway, key; int64_t version; };
+    const RadioCredential *_findRadioCredential(const FngText &id) const;
     std::map<FngText, RadioCredential> _radioCredentials;
     std::set<FngText> _nearbyChildren;
     uint32_t _radioSnapshotMs = 0;

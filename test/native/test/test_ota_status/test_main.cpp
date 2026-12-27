@@ -38,6 +38,7 @@ void test_confirmed_version_prefers_last_ok_while_pending()
 {
     TEST_ASSERT_EQUAL_STRING("1.0.0", fng_ota_confirmed_version("1.0.0", "1.1.0", true));
     TEST_ASSERT_EQUAL_STRING("", fng_ota_confirmed_version("", "1.1.0", true));
+    TEST_ASSERT_EQUAL_STRING("1.1.0", fng_ota_confirmed_version("1.0.0", "1.1.0", false));
     TEST_ASSERT_EQUAL_STRING("1.1.0", fng_ota_confirmed_version("", "1.1.0", false));
     TEST_ASSERT_EQUAL_STRING("", fng_ota_confirmed_version(nullptr, nullptr, false));
 }

@@ -4,6 +4,7 @@
 
 // Call from setup/loop. Each bound child has a separate authenticated session.
 class FirmnginRadioGateway {
+    friend class FirmnginDiscoveryCLI;
     struct Peer {
         struct Candidate { fng_radio::Session session; uint32_t issued; };
         fng_radio::Session active;
@@ -19,11 +20,13 @@ class FirmnginRadioGateway {
     std::map<FngText, Peer> peers;
     uint32_t lastQuestion = 0;
 
+    bool isBound(const FngText &id) const {
+        return cloud._gatewaySynced && cloud._gatewayChildren.isBound(id);
+    }
+
     bool valid(const FngText &id, const Peer &p) {
-        FngText gateway, key;
-        int64_t version;
-        return cloud.radioCredential(id.c_str(), gateway, version, key) &&
-               p.routeKey == key.c_str() && cloud.child(id).isBound();
+        const auto *credential = cloud._findRadioCredential(id);
+        return credential != nullptr && p.routeKey == credential->key && isBound(id);
     }
 
 public:
@@ -114,7 +117,7 @@ public:
             FngText gateway, key;
             int64_t revision;
             if (!cloud.radioCredential(name, gateway, revision, key)) {
-                if (joining && !cloud.child(name).isBound()) {
+                if (joining && !isBound(name)) {
                     cloud._radioBinding.invite(name, challenge, fng_now_ms());
                 } else cloud.noteNearbyChild(name);
                 return;
@@ -144,7 +147,7 @@ public:
         int split = fng_indexOf(frame, ' ');
         if (split < 1 || split > 64) return;
         FngText id = fng_substring(frame, 0, split);
-        auto it = peers.find(FngText(id.c_str()));
+        auto it = peers.find(id);
         if (it == peers.end() || !valid(it->first, it->second)) return;
         Peer &p = it->second;
         for (auto c = p.candidates.begin(); c != p.candidates.end(); ++c) {

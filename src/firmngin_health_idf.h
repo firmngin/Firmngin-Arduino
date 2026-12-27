@@ -5,8 +5,8 @@
 
 // ESP-IDF collector: fills a health batch with everything this chip and
 // sdkconfig can measure reliably, and leaves the rest with its *_Known flags
-// false. Registers the idle hooks on its first run, so per-core usage covers the
-// window between two batches. No Arduino API; the same source compiles under
+// false. Per-core usage comes from FreeRTOS idle-task runtime statistics, when
+// available, and covers the window between two batches. The same source compiles under
 // Arduino-ESP32, which is ESP-IDF underneath.
 // `reader` may be null. It is a plain function pointer so this layer never needs
 // the public std::function seam.

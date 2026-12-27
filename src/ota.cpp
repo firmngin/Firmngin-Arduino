@@ -31,7 +31,6 @@ const char *otaChipModelName(esp_chip_model_t model)
     case 1: return "ESP32";
     case 2: return "ESP32-S2";
     case 5: return "ESP32-C3";
-    case 6: return "ESP32-H2";
     case 9: return "ESP32-S3";
     case 12: return "ESP32-C2";
     case 13: return "ESP32-C6";

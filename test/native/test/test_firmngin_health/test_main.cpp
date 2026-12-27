@@ -232,6 +232,20 @@ void test_report_leaves_room_for_everything_the_buffer_allows()
     TEST_ASSERT_TRUE(length + 32 <= FNG_HEALTH_REPORT_MAX);
 }
 
+void test_report_caps_core_and_storage_counts_at_batch_capacity()
+{
+    FirmnginHealthBatch batch = maximalBatch();
+    char expected[FNG_HEALTH_REPORT_MAX];
+    char actual[FNG_HEALTH_REPORT_MAX];
+    const size_t length = fng_health_build_report(expected, sizeof(expected), batch, 300000, 0);
+    TEST_ASSERT_TRUE(length > 0);
+
+    batch.coreCount = FNG_HEALTH_MAX_CORES + 1;
+    batch.storageCount = FNG_HEALTH_MAX_STORAGE + 1;
+    TEST_ASSERT_EQUAL_UINT32(length, fng_health_build_report(actual, sizeof(actual), batch, 300000, 0));
+    TEST_ASSERT_EQUAL_STRING(expected, actual);
+}
+
 void test_unsupported_metrics_are_absent_not_zero()
 {
     char buf[FNG_HEALTH_REPORT_MAX];
@@ -319,6 +333,7 @@ int main(int argc, char **argv)
     RUN_TEST(test_reconnect_while_disabled_sends_nothing);
     RUN_TEST(test_report_carries_the_contract_keys);
     RUN_TEST(test_report_leaves_room_for_everything_the_buffer_allows);
+    RUN_TEST(test_report_caps_core_and_storage_counts_at_batch_capacity);
     RUN_TEST(test_unsupported_metrics_are_absent_not_zero);
     RUN_TEST(test_storage_reports_free_space_and_folds_the_id);
     RUN_TEST(test_report_survives_the_32_bit_epoch_rollover);

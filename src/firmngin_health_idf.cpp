@@ -21,6 +21,7 @@
 #include <nvs.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 
 // FAT/FatFs volumes are measured by mount path (esp_vfs_fat_info, IDF 5.0+).
 // Arduino-ESP32 2.x is IDF 4.4 and has no such call, so an SD card there is
@@ -160,7 +161,7 @@ void healthAddStorage(FirmnginHealthBatch &batch, const char *label, uint64_t to
     // a slot and be dropped by the server anyway: the id is the identity.
     for (uint8_t i = 0; i < batch.storageCount; i++)
     {
-        if (strcmp(batch.storage[i].label, label) == 0)
+        if (strcasecmp(batch.storage[i].label, label) == 0)
             return;
     }
     FirmnginHealthStorage &entry = batch.storage[batch.storageCount];

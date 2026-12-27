@@ -1,5 +1,6 @@
 #include "firmngin_health.h"
 
+#include <algorithm>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -105,16 +106,16 @@ bool putGroup(HealthJson &out, bool &first, const char *key, const char *rendere
 }
 
 // {"0":12,"1":8} — core indexes as keys, only the measured cores.
-bool renderCpu(char *out, size_t cap, const FirmnginHealthBatch &batch)
+bool renderCpu(char *out, size_t cap, const FirmnginHealthBatch &batch, uint8_t coreCount)
 {
-    if (batch.coreCount == 0)
+    if (coreCount == 0)
         return false;
     size_t pos = 0;
     int written = snprintf(out, cap, "{");
     if (written < 0 || static_cast<size_t>(written) >= cap)
         return false;
     pos = static_cast<size_t>(written);
-    for (uint8_t core = 0; core < batch.coreCount; core++)
+    for (uint8_t core = 0; core < coreCount; core++)
     {
         written = snprintf(out + pos, cap - pos, "%s\"%u\":%u", core == 0 ? "" : ",",
                            static_cast<unsigned>(core), static_cast<unsigned>(batch.cpuUsagePct[core]));
@@ -183,14 +184,15 @@ const uint32_t kHealthNvsEntryBytes = 32;
 // is rolled back whole so the JSON stays valid.
 bool appendStorage(HealthJson &out, bool &first, const FirmnginHealthBatch &batch)
 {
-    if (batch.storageCount == 0)
+    const uint8_t storageCount = std::min<uint8_t>(batch.storageCount, FNG_HEALTH_MAX_STORAGE);
+    if (storageCount == 0)
         return false;
     const size_t mark = out.pos;
     const bool wasFirst = first;
     bool ok = (first || put(out, ",")) && put(out, "\"fs\":[");
 
     size_t entries = 0;
-    for (uint8_t i = 0; ok && i < batch.storageCount; i++)
+    for (uint8_t i = 0; ok && i < storageCount; i++)
     {
         const FirmnginHealthStorage &volume = batch.storage[i];
         char id[FNG_HEALTH_STORAGE_LABEL_MAX];
@@ -240,13 +242,14 @@ size_t fng_health_build_report(char *out, size_t capacity, const FirmnginHealthB
     char group[96];
     bool first = true;
 
-    if (batch.coreCount > 0)
+    const uint8_t coreCount = std::min<uint8_t>(batch.coreCount, FNG_HEALTH_MAX_CORES);
+    if (coreCount > 0)
     {
-        snprintf(group, sizeof(group), "%u", static_cast<unsigned>(batch.coreCount));
+        snprintf(group, sizeof(group), "%u", static_cast<unsigned>(coreCount));
         putGroup(json, first, "core_total", group);
     }
 
-    if (batch.cpuUsageKnown && renderCpu(group, sizeof(group), batch))
+    if (batch.cpuUsageKnown && renderCpu(group, sizeof(group), batch, coreCount))
         putGroup(json, first, "cpu", group);
 
     if (batch.internalHeapKnown &&
@@ -259,8 +262,7 @@ size_t fng_health_build_report(char *out, size_t capacity, const FirmnginHealthB
                    batch.externalHeapFreeBytes, batch.externalHeapLargestBytes, batch.externalHeapMinFreeBytes))
         putGroup(json, first, "he", group);
 
-    if (batch.storageCount > 0)
-        appendStorage(json, first, batch);
+    appendStorage(json, first, batch);
 
     if (batch.flashKnown && batch.flashSizeBytes > 0)
     {

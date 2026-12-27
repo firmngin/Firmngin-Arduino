@@ -76,6 +76,19 @@ void test_json_parser_decodes_unicode_escapes()
     TEST_ASSERT_EQUAL_STRING("x/y\b", buf);
 }
 
+void test_json_parser_replaces_unpaired_surrogates()
+{
+    const char *json = "{\"high\":\"\\ud83d\",\"low\":\"\\ude00\",\"next\":\"\\ud83d\\u0041\"}";
+    fng_json::Parser parser(json, strlen(json));
+    char value[16];
+    TEST_ASSERT_EQUAL_UINT32(3, parser.getString("high", value, sizeof(value)));
+    TEST_ASSERT_EQUAL_STRING("\xef\xbf\xbd", value);
+    TEST_ASSERT_EQUAL_UINT32(3, parser.getString("low", value, sizeof(value)));
+    TEST_ASSERT_EQUAL_STRING("\xef\xbf\xbd", value);
+    TEST_ASSERT_EQUAL_UINT32(4, parser.getString("next", value, sizeof(value)));
+    TEST_ASSERT_EQUAL_STRING("\xef\xbf\xbd" "A", value);
+}
+
 void setUp(void) {}
 void tearDown(void) {}
 
@@ -110,6 +123,7 @@ int main(int argc, char **argv)
     RUN_TEST(test_json_builder_escapes_control_characters);
     RUN_TEST(test_json_escape_never_splits_an_escape);
     RUN_TEST(test_json_parser_decodes_unicode_escapes);
+    RUN_TEST(test_json_parser_replaces_unpaired_surrogates);
     RUN_TEST(test_json_builders_reserve_room_for_control_characters);
     return UNITY_END();
 }

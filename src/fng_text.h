@@ -152,6 +152,7 @@ public:
     typedef const char *const_iterator;
 
     FngText() { _reset(); }
+    FngText(decltype(nullptr)) : FngText() {}
     FngText(const char *text)
     {
         _reset();
@@ -263,6 +264,8 @@ public:
     // False when out of memory; the text is unchanged then.
     bool reserve(size_t capacity)
     {
+        if (capacity == SIZE_MAX)
+            return false;
         if (capacity <= _capacity())
             return true;
         char *memory = static_cast<char *>(fng_text_realloc(_onHeap ? _store.heap.data : nullptr, capacity + 1));
@@ -534,7 +537,7 @@ inline bool fng_topic(char *out, size_t capacity, const char *scope, const char 
     if (out == nullptr || capacity == 0)
         return false;
     out[0] = '\0';
-    if (deviceId == nullptr || deviceId[0] == '\0')
+    if (scope == nullptr || deviceId == nullptr || deviceId[0] == '\0' || suffix == nullptr)
         return false;
     const int written = snprintf(out, capacity, "/%s/%s/%s", scope, deviceId, suffix);
     if (written > 0 && static_cast<size_t>(written) < capacity)

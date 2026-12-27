@@ -23,14 +23,22 @@ void Firmngin::noteNearbyChild(const char *id)
     _nearbyChildren.insert(FngText(id));
 }
 
+const Firmngin::RadioCredential *Firmngin::_findRadioCredential(const FngText &id) const
+{
+    if (!_gatewaySynced || !_radioPairing || fng_now_ms() - _radioSnapshotMs > 45000UL)
+        return nullptr;
+    const auto it = _radioCredentials.find(id);
+    return it == _radioCredentials.end() ? nullptr : &it->second;
+}
+
 bool Firmngin::radioCredential(const char *id, FngText &gateway, int64_t &revision, FngText &key) const
 {
-    if (!id || !_gatewaySynced || !_radioPairing || fng_now_ms() - _radioSnapshotMs > 45000UL) return false;
-    auto it = _radioCredentials.find(FngText(id));
-    if (it == _radioCredentials.end()) return false;
-    gateway = it->second.gateway;
-    revision = it->second.version;
-    key = it->second.key;
+    if (!id) return false;
+    const RadioCredential *credential = _findRadioCredential(FngText(id));
+    if (credential == nullptr) return false;
+    gateway = credential->gateway;
+    revision = credential->version;
+    key = credential->key;
     return true;
 }
 

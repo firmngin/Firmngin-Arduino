@@ -77,11 +77,9 @@ inline const char *fng_ota_confirmed_version(const char *lastOkVersion,
                                              const char *runningVersion,
                                              bool pending)
 {
-    if (lastOkVersion != nullptr && lastOkVersion[0] != '\0')
-        return lastOkVersion;
-    if (!pending && runningVersion != nullptr)
-        return runningVersion;
-    return "";
+    if (!pending)
+        return runningVersion != nullptr ? runningVersion : "";
+    return lastOkVersion != nullptr ? lastOkVersion : "";
 }
 
 #endif // FNG_OTA_STATUS_H
