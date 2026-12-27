@@ -1,5 +1,5 @@
 {
-  "include": ["**/*.{ino,c,cc,cpp,h,hpp}"],
+  "include": ["**/*.{ino,c,cc,cpp,h,hpp,py}"],
   "exclude": [".pio/**", "build/**", "releases/**", "**/compile_commands.json", "docs/**"],
   "rules": [
     {
@@ -16,6 +16,11 @@
       "path": "**/*.{c,cc,cpp,h,hpp}",
       "merge_system_rule": true,
       "rule": "## Embedded correctness (blocking-first)\n- ISR safety: flag blocking calls (`delay`, `vTaskDelay`, infinite-timeout queue waits), heap allocation (`new`, `malloc`, `String`, `std::vector`), and logging inside ISR context; shared ISR data must be `volatile`/atomic or protected.\n- Flag blocking busy-waits / unbounded loops in `loop()` or tasks; prefer timeouts and non-blocking state machines; keep watchdog/keepalive in mind.\n- Check return codes of ESP-IDF/Arduino APIs; flag ignored failures in init, NVS/prefs, OTA, MQTT, storage.\n- Bounds & memory: check lengths before `memcpy`/`strlcpy`/`snprintf`, verify NUL termination and ring-buffer wraparound, flag allocation failure handled.\n- Heap pressure: flag `String`/`std::string` churn in hot paths; prefer fixed buffers.\n- Secrets: never log device key, certs, decryptor, tokens.\n\n## Naming & Lint\n- Classes/structs PascalCase; methods camelCase; free functions `fng_` snake_case; members/locals camelCase; constants `k`-prefix camelCase; macros `FNG_<MODULE>_` UPPER_SNAKE.\n- Flag ALL_CAPS variables, Hungarian prefixes, shadowed members, snake_case classes.\n- Respect `.clang-format` (Allman, 4 spaces, right-aligned pointers, never re-wrap, never sort includes); don't nit formatter-handled style."
+    },
+    {
+      "path": "**/*.py",
+      "merge_system_rule": true,
+      "rule": "## Python correctness (blocking-first)\n- Flag syntax/runtime errors, invalid imports, undefined names and missing error handling.\n- Flag unsafe shell/OS usage: shell=True, unquoted paths, injection via user input; prefer list arguments and pathlib.\n- Flag swallowed exceptions (bare except), secrets/tokens logged or committed, and non-deterministic output.\n- Keep repo scripts standard-library only and Python 3.8+ compatible; flag new third-party dependencies.\n- Respect existing script style: `from __future__ import annotations`, pathlib, argparse, type hints, concise English docstrings."
     }
   ]
 }

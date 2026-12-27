@@ -73,7 +73,7 @@ jobs:
             core.setOutput('head_sha', pullRequest.head.sha);
 
       - name: Run OpenCodeReview
-        continue-on-error: true
+        id: ocr
         uses: alibaba/open-code-review@e5fa828b46402260be812065b284e84211358f4e # v1.15.2
         with:
           llm_url: ${{ secrets.OCR_LLM_URL }}
@@ -86,3 +86,13 @@ jobs:
           incremental: 'true'
           incremental_overlap_mode: 'inclusive_iou'
           incremental_overlap_threshold: '0.5'
+
+      - name: Block on OpenCodeReview findings
+        env:
+          COMMENTS_TOTAL: ${{ steps.ocr.outputs.comments_total }}
+        run: |
+          set -euo pipefail
+          if [ "${COMMENTS_TOTAL:-0}" -gt 0 ]; then
+            echo "::error::OpenCodeReview found ${COMMENTS_TOTAL} issue(s). Fix them before merging."
+            exit 1
+          fi
