@@ -73,7 +73,7 @@ public:
             lastHello = fng_now_ms();
             char prefix[64];
             snprintf(prefix, sizeof(prefix), "hello|%llu|%lu|", (unsigned long long)boot, (unsigned long)++attempt);
-            challenge = fng_radio::mac(secret, FngText(prefix) + fng_radio::nonce()).substring(0, 24);
+            challenge = fng_substring(fng_radio::mac(secret, FngText(prefix) + fng_radio::nonce()), 0, 24);
             const char *kind = pairing.active(lastHello) ? "+J " : "H ";
             if (challenge.length() == 24) out((FngText(kind) + id + " " + challenge).c_str());
         }
@@ -90,7 +90,7 @@ public:
         using namespace fng_radio;
         if (!ready || !line || strlen(line) >= capacity) return;
         FngText frame(line), body;
-        if (!paired && frame.startsWith("+Q ")) {
+        if (!paired && fng_startsWith(frame, "+Q ")) {
             FngText token = pairing.answer(frame, id, challenge, fng_now_ms());
             if (!token.length()) return;
             FngText proof = mac(secret, FngText("firmngin-bind-v1|") + id + "|" + token);
@@ -100,7 +100,8 @@ public:
             }
             return;
         }
-        if (!paired && challenge.length() == 24 && frame.startsWith("P " + id + " " + challenge + " ")) {
+        if (!paired && challenge.length() == 24 &&
+            fng_startsWith(frame, (FngText("P ") + id + " " + challenge + " ").c_str())) {
             char uuid[37], rev[17], randomPart[25], tag[33], extra;
             int start = 4 + id.length() + challenge.length();
             if (sscanf(frame.c_str()+start, "%36[0-9a-f-] %16[0-9] %24[0-9a-f] %32[0-9a-f]%c",
@@ -140,11 +141,11 @@ public:
             resetLink();
         } else if (body == "K") {
             seen = fng_now_ms();
-        } else if (body.startsWith("C ")) {
-            int split = body.indexOf(' ', 2);
+        } else if (fng_startsWith(body, "C ")) {
+            int split = fng_indexOf(body, ' ', 2);
             if (split <= 2) return;
-            FngText pin(body.substring(2, split).c_str());
-            EntityCommand command(pin, FngText(body.substring(split+1).c_str()));
+            FngText pin = fng_substring(body, 2, split);
+            EntityCommand command(pin, fng_substring(body, split+1));
             auto handler = handlers.find(pin);
             bool applied = handler != handlers.end() && handler->second && handler->second(command);
             session.transmit(out, id, FngText(applied ? "A " : "F ") + FngText(session.rx));

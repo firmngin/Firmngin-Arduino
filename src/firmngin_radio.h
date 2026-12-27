@@ -39,14 +39,14 @@ inline FngText mac(const FngText &key, const FngText &body) {
 inline bool send(Sender out, const FngText &key, const FngText &body) {
     FngText tag = mac(key, body);
     if (tag.length() != 64 || body.length() + 33 >= capacity) return false;
-    FngText frame = body + " " + tag.substring(0, 32);
+    FngText frame = body + " " + fng_substring(tag, 0, 32);
     return frame.length() == body.length() + 33 && out(frame.c_str());
 }
 
 inline bool verify(const FngText &key, const FngText &frame, FngText &body) {
-    int pos = frame.lastIndexOf(' ');
+    int pos = fng_lastIndexOf(frame, ' ');
     if (pos < 1 || frame.length() != (size_t)pos + 33) return false;
-    body = frame.substring(0, pos);
+    body = fng_substring(frame, 0, pos);
     FngText tag = mac(key, body);
     if (tag.length() != 64) return false;
     volatile uint8_t diff = 0;
@@ -76,11 +76,12 @@ struct Session {
     }
     bool receive(const FngText &frame, const FngText &id, const char *allowed, FngText &payload) {
         FngText body;
-        if (key.length() != 64 || !verify(key, frame, body) || !body.startsWith(id + " ")) return false;
-        int end = body.indexOf(' ', id.length()+1);
+        if (key.length() != 64 || !verify(key, frame, body) ||
+            !fng_startsWith(body, (id + " ").c_str())) return false;
+        int end = fng_indexOf(body, ' ', (int)id.length()+1);
         uint32_t seq;
-        if (end < 0 || !number(body.substring(id.length()+1, end), seq) || seq <= rx) return false;
-        payload = body.substring(end+1);
+        if (end < 0 || !number(fng_substring(body, id.length()+1, end), seq) || seq <= rx) return false;
+        payload = fng_substring(body, end+1);
         if (!payload.length() || !strchr(allowed, payload[0])) return false;
         rx = seq;
         return true;

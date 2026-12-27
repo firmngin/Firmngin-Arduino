@@ -99,15 +99,15 @@ public:
         using namespace fng_radio;
         if (!out || !line || strlen(line) >= capacity) return;
         FngText frame(line), body;
-        if (frame.startsWith("+D ")) {
+        if (fng_startsWith(frame, "+D ")) {
             char name[65], token[65], proof[65], extra;
             if (sscanf(line, "+D %64[A-Za-z0-9_.-] %64[0-9a-f] %64[0-9a-f]%c",
                        name, token, proof, &extra) == 3)
                 cloud._radioBinding.confirm(name, token, proof, fng_now_ms());
             return;
         }
-        bool joining = frame.startsWith("+J ");
-        if (joining || frame.startsWith("H ")) {
+        bool joining = fng_startsWith(frame, "+J ");
+        if (joining || fng_startsWith(frame, "H ")) {
             char name[65], challenge[25], extra;
             if (sscanf(line + (joining ? 3 : 2), "%64[A-Za-z0-9_.-] %24[0-9a-f]%c", name, challenge, &extra) != 2 ||
                 strlen(challenge) != 24) return;
@@ -141,9 +141,9 @@ public:
             p.candidates.push_back({candidate, now});
             return;
         }
-        int split = frame.indexOf(' ');
+        int split = fng_indexOf(frame, ' ');
         if (split < 1 || split > 64) return;
-        FngText id = frame.substring(0, split);
+        FngText id = fng_substring(frame, 0, split);
         auto it = peers.find(FngText(id.c_str()));
         if (it == peers.end() || !valid(it->first, it->second)) return;
         Peer &p = it->second;
@@ -160,13 +160,13 @@ public:
             return;
         }
         if (fng_now_ms() - p.seen >= 75000UL || !p.active.receive(frame, id, "TLAF", body)) return;
-        if (body.startsWith("T ") || body == "L") {
+        if (fng_startsWith(body, "T ") || body == "L") {
             auto child = cloud.child(it->first);
             if (body == "L") child.seen();
             else {
-                int split = body.indexOf(' ', 2);
+                int split = fng_indexOf(body, ' ', 2);
                 if (split <= 2) return;
-                FngText pin = body.substring(2, split), value = body.substring(split+1);
+                FngText pin = fng_substring(body, 2, split), value = fng_substring(body, split+1);
                 if (!validField(pin.c_str(), true) || !validField(value.c_str(), false)) return;
                 child.pushEntity(pin.c_str(), value.c_str());
             }

@@ -84,7 +84,7 @@ class FirmnginDiscoveryCLI {
             if (cmd[i] < '0' || cmd[i] > '9') numeric = false;
         if (numeric) {
             prune();
-            const long n = cmd.toInt();
+            const long n = fng_toInt(cmd);
             if (n < 1 || static_cast<size_t>(n) > nearby.size()) {
                 Console.printf("No device [%ld]. Type list.\n", n);
                 return;

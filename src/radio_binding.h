@@ -1,5 +1,5 @@
 #pragma once
-#include "fng_text.h"
+#include "fng_compat.h"
 
 namespace fng_radio {
 inline bool hexDigest(const FngText &s) {
@@ -36,8 +36,8 @@ public:
     FngText answer(const FngText &frame, const FngText &id, const FngText &hello, uint32_t now) {
         if (!active(now) || hello.length() != 24) return "";
         FngText prefix = FngText("+Q ") + id + " " + hello + " ";
-        if (prefix.length() != id.length() + 29 || !frame.startsWith(prefix)) return "";
-        FngText token = frame.substring(prefix.length());
+        if (prefix.length() != id.length() + 29 || !fng_startsWith(frame, prefix.c_str())) return "";
+        FngText token = fng_substring(frame, (int)prefix.length());
         return hexDigest(token) ? token : FngText();
     }
 };
