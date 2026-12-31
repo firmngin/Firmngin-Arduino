@@ -1,5 +1,6 @@
 #include <unity.h>
 
+#include <stdio.h>
 #include <string.h>
 
 #include "audio_stream_protocol.h"
@@ -51,6 +52,68 @@ void test_control_event_maps_audio_input_status()
                           fng_audio_control_event(saved, strlen(saved), key, sizeof(key)));
     TEST_ASSERT_EQUAL_INT(AUDIO_INPUT_ERROR,
                           fng_audio_control_event(failed, strlen(failed), key, sizeof(key)));
+}
+
+void test_control_event_reads_the_input_error_reason()
+{
+    char key[AUDIO_DETAIL_MAX];
+    char error[AUDIO_DETAIL_MAX];
+
+    const char *failed = "{\"type\":\"audio.input.error\",\"stream_id\":\"abc\",\"entity_key\":\"microphone\",\"capture_id\":\"1-2\",\"error\":\"capture_too_long\"}";
+    TEST_ASSERT_EQUAL_INT(AUDIO_INPUT_ERROR,
+                          fng_audio_control_event(failed, strlen(failed), key, sizeof(key), error, sizeof(error)));
+    TEST_ASSERT_EQUAL_STRING("microphone", key);
+    TEST_ASSERT_EQUAL_STRING("capture_too_long", error);
+
+    // Missing, non-string and foreign reasons leave it empty, never stale.
+    const char *empty[] = {
+        "{\"type\":\"audio.input.error\",\"entity_key\":\"microphone\"}",
+        "{\"type\":\"audio.input.error\",\"error\":null}",
+        "{\"type\":\"audio.input.error\",\"error\":{\"code\":1}}",
+        "{\"type\":\"audio.input.saved\",\"error\":\"ignored\"}",
+        "not json at all",
+    };
+    for (const char *frame : empty)
+    {
+        strcpy(error, "stale");
+        fng_audio_control_event(frame, strlen(frame), key, sizeof(key), error, sizeof(error));
+        TEST_ASSERT_EQUAL_STRING("", error);
+    }
+}
+
+void test_control_event_bounds_an_overlong_error_reason()
+{
+    char frame[256];
+    char reason[101];
+    memset(reason, 'x', sizeof(reason) - 1);
+    reason[sizeof(reason) - 1] = '\0';
+    snprintf(frame, sizeof(frame), "{\"type\":\"audio.input.error\",\"error\":\"%s\"}", reason);
+
+    char key[AUDIO_DETAIL_MAX];
+    char guarded[AUDIO_DETAIL_MAX + 1];
+    guarded[AUDIO_DETAIL_MAX] = '#';
+    TEST_ASSERT_EQUAL_INT(AUDIO_INPUT_ERROR,
+                          fng_audio_control_event(frame, strlen(frame), key, sizeof(key), guarded, AUDIO_DETAIL_MAX));
+    TEST_ASSERT_EQUAL_UINT32(AUDIO_DETAIL_MAX - 1, strlen(guarded));
+    TEST_ASSERT_EQUAL_CHAR('#', guarded[AUDIO_DETAIL_MAX]);
+    TEST_ASSERT_EQUAL_STRING_LEN(reason, guarded, AUDIO_DETAIL_MAX - 1);
+
+    // A frame cut off inside the reason must not be read past its length.
+    const size_t cut = strlen("{\"type\":\"audio.input.error\",\"error\":\"xxx");
+    fng_audio_control_event(frame, cut, key, sizeof(key), guarded, AUDIO_DETAIL_MAX);
+    TEST_ASSERT_EQUAL_STRING("xxx", guarded);
+}
+
+void test_input_frame_limit_never_exceeds_the_gateway()
+{
+    // The gateway discards the recording on frame 1501.
+    TEST_ASSERT_EQUAL_UINT32(1500, fng_audio_input_max_frames(30000UL));
+    TEST_ASSERT_EQUAL_UINT32(1500, fng_audio_input_max_frames(30001UL));
+    TEST_ASSERT_EQUAL_UINT32(1500, fng_audio_input_max_frames(60000UL));
+    TEST_ASSERT_EQUAL_UINT32(1500, fng_audio_input_max_frames(0xFFFFFFFFUL));
+    TEST_ASSERT_EQUAL_UINT32(500, fng_audio_input_max_frames(10000UL));
+    TEST_ASSERT_EQUAL_UINT32(1, fng_audio_input_max_frames(39UL));
+    TEST_ASSERT_EQUAL_UINT32(16000UL * AUDIO_FRAME_MS / 1000, AUDIO_SAMPLES_PER_FRAME);
 }
 
 // A newer server may add a control type. It must be ignored, not treated as an
@@ -210,6 +273,9 @@ int main(int argc, char **argv)
     RUN_TEST(test_control_event_maps_known_types);
     RUN_TEST(test_control_event_reads_the_entity_key);
     RUN_TEST(test_control_event_maps_audio_input_status);
+    RUN_TEST(test_control_event_reads_the_input_error_reason);
+    RUN_TEST(test_control_event_bounds_an_overlong_error_reason);
+    RUN_TEST(test_input_frame_limit_never_exceeds_the_gateway);
     RUN_TEST(test_control_event_ignores_unknown_and_malformed_frames);
     RUN_TEST(test_ws_auth_message_matches_the_platform);
     RUN_TEST(test_frame_size_matches_the_server);

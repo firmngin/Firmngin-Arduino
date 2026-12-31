@@ -543,7 +543,7 @@ typedef std::function<uint8_t(FirmnginHealthStorage *out, uint8_t capacity)> Fir
 #define FNG_AUDIO_WS_BUFFER_BYTES 1024
 #define FNG_AUDIO_WS_TASK_STACK 4096
 #define FNG_AUDIO_INPUT_TASK_STACK 6144
-#define FNG_AUDIO_INPUT_MAX_MS 30000UL
+#define FNG_AUDIO_INPUT_MAX_MS AUDIO_INPUT_GATEWAY_MAX_MS
 // How long openAudioStream waits for the first NTP sync (started by begin()) before
 // signing the stream connection fails with a clear error.
 #define FNG_NTP_SYNC_TIMEOUT_MS 15000
@@ -1613,8 +1613,12 @@ private:
     char _audioEndDetail[AUDIO_DETAIL_MAX] = {};
     TaskHandle_t _audioInputTaskHandle = nullptr;
     volatile bool _audioInputRecording = false;
-    volatile bool _audioInputStopRequested = false;
-    volatile bool _audioInputCancelRequested = false;
+    // Written by the WebSocket task, read by the microphone task. The server flag is
+    // set before the cancel flag, so a cancel caused by the server is never mistaken
+    // for a local interruption. It stays set until the next capture starts.
+    std::atomic<bool> _audioInputStopRequested{false};
+    std::atomic<bool> _audioInputCancelRequested{false};
+    std::atomic<bool> _audioInputServerError{false};
     MicrophoneSource *_activeMicrophone = nullptr;
     FngText _audioInputCaptureId;
 #endif
@@ -1633,7 +1637,7 @@ private:
     bool _startAudioWsClient();
     bool _waitForAudioClock();
     bool _sendAudioInputControl(const char *type, const char *entityKey, const char *captureId);
-    void _finishAudioInput(bool cancelled);
+    void _finishAudioInput(bool cancelled, bool serverEnded = false);
     void _runAudioInput();
     static void _audioInputTask(void *context);
     static void _audioWsEventHandler(void *handlerArgs, esp_event_base_t base, int32_t eventId, void *eventData);

@@ -172,10 +172,13 @@ bool fng_audio_stream_id(const char *device_id, const char *device_key,
 }
 
 FirmnginAudioEvent fng_audio_control_event(const char *payload, size_t len,
-                                               char *entity_key, size_t entity_key_len)
+                                               char *entity_key, size_t entity_key_len,
+                                               char *error, size_t error_len)
 {
     if (entity_key != nullptr && entity_key_len > 0)
         entity_key[0] = '\0';
+    if (error != nullptr && error_len > 0)
+        error[0] = '\0';
     if (payload == nullptr || len == 0)
         return AUDIO_NONE;
 
@@ -200,6 +203,10 @@ FirmnginAudioEvent fng_audio_control_event(const char *payload, size_t len,
     if (strcmp(type, "audio.input.saved") == 0)
         return AUDIO_INPUT_SAVED;
     if (strcmp(type, "audio.input.error") == 0)
+    {
+        if (error != nullptr && error_len > 0)
+            parser.getString("error", error, error_len);
         return AUDIO_INPUT_ERROR;
+    }
     return AUDIO_NONE;
 }

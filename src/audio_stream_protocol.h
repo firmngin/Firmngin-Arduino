@@ -8,6 +8,11 @@
 // The server writes exactly this many bytes per binary message.
 #define AUDIO_SAMPLES_PER_FRAME 320
 #define AUDIO_FRAME_BYTES (AUDIO_SAMPLES_PER_FRAME * 2)
+#define AUDIO_FRAME_MS 20
+
+// Longest capture the gateway stores. It counts PCM frames, not time, and discards the
+// whole recording when one frame too many arrives.
+#define AUDIO_INPUT_GATEWAY_MAX_MS 30000UL
 
 // ESP32 standard-mode 16-bit mono reorders pairs of samples on TX. The library avoids
 // that hardware-specific layout by expanding every wire sample to interleaved L/R
@@ -67,10 +72,22 @@ struct FirmnginAudioEventMessage
 // Maps one text control frame to an event, copying the frame's entity_key into
 // entity_key when it carries one (empty string otherwise).
 //
+// For AUDIO_INPUT_ERROR the server's reason ("capture_too_long", ...) is copied into the
+// optional error buffer. It is always NUL-terminated: truncated when too long, empty
+// when the frame has no string reason or is another event.
+//
 // An unknown or malformed frame answers AUDIO_NONE: a later server may add
 // a control type this library does not know, and that must not disturb playback.
 FirmnginAudioEvent fng_audio_control_event(const char *payload, size_t len,
-                                               char *entity_key, size_t entity_key_len);
+                                               char *entity_key, size_t entity_key_len,
+                                               char *error = nullptr, size_t error_len = 0);
+
+// Frames one capture may send: max_ms worth, never more than the gateway accepts.
+constexpr uint32_t fng_audio_input_max_frames(unsigned long max_ms)
+{
+    return static_cast<uint32_t>(
+        (max_ms < AUDIO_INPUT_GATEWAY_MAX_MS ? max_ms : AUDIO_INPUT_GATEWAY_MAX_MS) / AUDIO_FRAME_MS);
+}
 
 // Expands little-endian signed-16 mono PCM into interleaved L/R without decoding or
 // changing the samples. Returns the stereo byte count, or 0 for invalid buffers.

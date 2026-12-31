@@ -1090,6 +1090,12 @@ bool Firmngin::startAudioInput(const char *key)
         return false;
     }
 
+    // Reset before the start control goes out: the server may reject it before this
+    // function returns, and that answer must not be wiped.
+    _audioInputServerError = false;
+    _audioInputStopRequested = false;
+    _audioInputCancelRequested = false;
+
     char captureId[32];
     snprintf(captureId, sizeof(captureId), "%lu-%08lx",
              static_cast<unsigned long>(time(nullptr)),
@@ -1106,8 +1112,6 @@ bool Firmngin::startAudioInput(const char *key)
 
     _activeMicrophone = source;
     _audioInputCaptureId = captureId;
-    _audioInputStopRequested = false;
-    _audioInputCancelRequested = false;
     _audioInputRecording = true;
     if (xTaskCreate(_audioInputTask, "firmngin-mic", FNG_AUDIO_INPUT_TASK_STACK,
                     this, 2, &_audioInputTaskHandle) != pdPASS)
@@ -1162,12 +1166,14 @@ bool Firmngin::_sendAudioInputControl(const char *type, const char *entityKey, c
     return esp_websocket_client_send_text(ws, json, len, pdMS_TO_TICKS(1000)) == len;
 }
 
-void Firmngin::_finishAudioInput(bool cancelled)
+void Firmngin::_finishAudioInput(bool cancelled, bool serverEnded)
 {
     if (!_audioInputRecording)
         return;
     const FngText key = _activeMicrophone != nullptr ? _activeMicrophone->key : FngText();
-    if (_audioWs != nullptr && esp_websocket_client_is_connected(_audioWs))
+    // A capture the server already ended would answer a terminal control with a second
+    // error (capture_not_active).
+    if (!serverEnded && _audioWs != nullptr && esp_websocket_client_is_connected(_audioWs))
         (void)_sendAudioInputControl(cancelled ? "audio.input.cancel" : "audio.input.end",
                                      key.c_str(), _audioInputCaptureId.c_str());
     if (_activeMicrophone != nullptr)
@@ -1199,7 +1205,12 @@ void Firmngin::_runAudioInput()
     const unsigned long startedAt = fng_now_ms();
     bool cancelled = false;
 
-    while (!_audioInputStopRequested && fng_now_ms() - startedAt < FNG_AUDIO_INPUT_MAX_MS)
+    // The gateway limits frames, not time: a DMA backlog can deliver more than 30 s of
+    // PCM within 30 s. The clock only bounds a capture that produces frames too slowly.
+    constexpr uint32_t maxFrames = fng_audio_input_max_frames(FNG_AUDIO_INPUT_MAX_MS);
+    uint32_t framesSent = 0;
+    while (!_audioInputStopRequested && framesSent < maxFrames &&
+           fng_now_ms() - startedAt < FNG_AUDIO_INPUT_MAX_MS)
     {
         MicrophoneSource *source = _activeMicrophone;
         if (source == nullptr || source->i2s.read(raw, sizeof(raw)) != sizeof(raw))
@@ -1222,12 +1233,16 @@ void Firmngin::_runAudioInput()
             cancelled = true;
             break;
         }
+        framesSent++;
     }
 
     cancelled = cancelled || _audioInputCancelRequested;
+    // Read once, before the cancel control goes out: its capture_cancelled answer must
+    // not make a local interruption look like a server failure.
+    const bool serverEnded = _audioInputServerError;
     const FngText entityKey = _activeMicrophone != nullptr ? _activeMicrophone->key : FngText();
-    _finishAudioInput(cancelled);
-    if (cancelled)
+    _finishAudioInput(cancelled, serverEnded);
+    if (cancelled && !serverEnded)
         _notifyAudioEvent(AUDIO_INPUT_ERROR, "audio input capture interrupted", entityKey.c_str());
 }
 #endif
@@ -3413,8 +3428,10 @@ void Firmngin::_audioWsEventHandler(void *handlerArgs, esp_event_base_t, int32_t
             if (data->payload_offset != 0)
                 break;
             char entityKey[AUDIO_DETAIL_MAX];
+            char error[AUDIO_DETAIL_MAX];
             FirmnginAudioEvent event = fng_audio_control_event(
-                data->data_ptr, static_cast<size_t>(data->data_len), entityKey, sizeof(entityKey));
+                data->data_ptr, static_cast<size_t>(data->data_len), entityKey, sizeof(entityKey),
+                error, sizeof(error));
             if (event == AUDIO_NONE)
                 break;
             if (event == AUDIO_START)
@@ -3442,10 +3459,15 @@ void Firmngin::_audioWsEventHandler(void *handlerArgs, esp_event_base_t, int32_t
                 self->_abortAudioClip();
             if (event == AUDIO_INPUT_ERROR)
             {
+                const bool alreadyReported = self->_audioInputServerError.exchange(true);
                 self->_audioInputCancelRequested = true;
                 self->_audioInputStopRequested = true;
+                // The server's answer to an end/cancel that crossed its error on the wire.
+                if (alreadyReported && strcmp(error, "capture_not_active") == 0)
+                    break;
             }
-            self->_notifyAudioEvent(event, nullptr, entityKey[0] != '\0' ? entityKey : nullptr);
+            // _notifyAudioEvent copies the reason into the queued event.
+            self->_notifyAudioEvent(event, error[0] != '\0' ? error : nullptr, entityKey[0] != '\0' ? entityKey : nullptr);
             break;
         }
         if (data->op_code == 0x02 && self->_audioRx != nullptr && self->_audioStreaming)
